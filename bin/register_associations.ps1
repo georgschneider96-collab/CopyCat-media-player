@@ -449,7 +449,7 @@ Run any of these commands in PowerShell:
 
 ```powershell
 # Method 1 (Universal Shell COM invocation - works from any terminal or sandbox):
-(New-Object -ComObject Shell.Application).ShellExecute("C:\Users\Schual\Desktop\VLCopyCat-Master\CopyCat.exe", "C:\path\to\video.mp4", "", "open", 1)
+(New-Object -ComObject Shell.Application).ShellExecute("C:\path\to\CopyCat.exe", "C:\path\to\video.mp4", "", "open", 1)
 
 # Method 2 (Universal CLI command on PATH):
 copycat "C:\path\to\video.mp4"

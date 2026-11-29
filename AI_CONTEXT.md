@@ -1,67 +1,81 @@
 # CopyCat media player — AI Assistant Context & Architecture Guide
 
-> **Purpose of this file:** Give any AI assistant (Gemini, Claude, ChatGPT, GitHub Copilot, Cursor, Antigravity, local Ollama models, or MCP agents) instant, complete understanding of how **CopyCat media player** is structured, how to modify its UI/features, and how to control the running player programmatically via HTTP.
+> **Purpose of this file:** Give AI assistants and contributors a clear overview of how **CopyCat media player (v1.4.0 — "Back to the Roots")** is structured, how its renderer and main-process modules interact, and how to control a running player via its local HTTP API.
 
 ---
 
 ## 1. Project Overview
-**CopyCat media player** is a standalone frameless Windows desktop media player built with **Electron + Vanilla HTML5/CSS3/JS + Web Audio API**, faithfully implementing Juxtopposed's *VLC After 25 Years* UI redesign with a custom cat icon identity.
+**CopyCat media player** is a standalone frameless Windows desktop media player built with **Electron + Vanilla HTML5/CSS3/JS + Web Audio API + FFmpeg/FFprobe**, inspired by Juxtopposed's *VLC After 25 Years* UI redesign.
 
-Zero build-step complexity: edit any file in `src/` and press `Ctrl + R` inside the app (when Developer Mode is enabled) or restart via `npm start`.
+No frontend bundler is required: edit any file in `src/` and reload (when Developer Mode is enabled) or restart via `npm start`.
 
 ## 2. File Structure
 ```text
 CopyCat media player/
-├── package.json          # Electron app manifest (`npm start`, `npm run dist`)
-├── main.js               # Electron Main Process: app lifecycle, single instance lock, window creation
-├── preload.js            # Electron Preload: exposes `window.copycat` / `window.vlcopycat` IPC bridge securely
-├── AI_CONTEXT.md         # This architecture & AI control reference
-├── README.md             # User quick-start, hotkeys, and customization guide
-├── export_notebooklm.ps1 # Exports complete project into CopyCat-Gesamtprojekt.txt
+├── LICENSE                       # MIT License
+├── README.md                     # User overview, features, shortcuts & install guide
+├── AI_CONTEXT.md                 # Architecture & local HTTP control reference
+├── package.json                  # Electron app manifest (`npm start`, `npm test`, `npm run dist`)
+├── main.js                       # Main Process bootstrap, GPU flags, single-instance lock
+├── preload.js                    # Context bridge exposing `window.copycat` (and `window.vlcopycat` alias)
 ├── assets/
-│   ├── icon.ico          # Multi-resolution Windows icon (16, 24, 32, 48, 64, 128, 256px)
-│   └── cat_icon.svg      # Source vector cat design
+│   ├── icon.ico                  # Multi-resolution Windows icon
+│   ├── icon.png                  # High-resolution logo
+│   └── thumbar-*.png             # Windows taskbar thumbnail toolbar icons
+├── bin/
+│   ├── launcher.cs               # C# desktop session redirector source
+│   ├── pip-helper.cs             # C# Win32 TopMost helper source
+│   ├── pip-helper.exe            # Compiled PiP TopMost helper
+│   ├── open_player.ps1           # PowerShell interactive desktop summoner
+│   └── register_associations.ps1 # Windows file association & context menu script
 ├── src/
 │   ├── main/
-│   │   ├── container.js      # Lightweight IoC ServiceContainer & WindowManager (Dependency Injection)
-│   │   ├── stream-manager.js # Dedicated FFmpeg live streaming & thumbnail preview worker manager
-│   │   ├── logger.js         # Structured, prefixed logger (`[VLCopyCat:...]`) with file backup
-│   │   ├── session.js        # Windows session, Taskbar thumbar buttons, desktop shortcuts & AI breakout
-│   │   ├── updater.js        # GitHub Releases auto-updater, asset stream downloader & installer runner
-│   │   ├── media-resolver.js # Fast local ffprobe media analyzer, byte-range handler & subtitle extraction
-│   │   ├── downloader.js     # Native stream downloader, sliding-window season queue, JIT sniffer, Dual-Audio muxer & Explorer view optimizer
-│   │   ├── anime-skip-resolver.js # Automated AniList/MyAnimeList & AniSkip resolver with FFmpeg chapter embedding
-│   │   ├── stream-sniffer.js # Modular Sniffer Router & Dispatcher
+│   │   ├── container.js          # Lightweight IoC ServiceContainer & WindowManager
+│   │   ├── ipc.js                # Declarative IPC registry with path/input validation
+│   │   ├── media-resolver.js     # FFprobe media analyzer, subtitle classifier, media:/// byte-range handler
+│   │   ├── stream-resolver.js    # HLS manifest parser, variant detector & URL incrementer
+│   │   ├── stream-manager.js     # FFmpeg live fragmented-MP4 streaming & hover-thumbnail generator
+│   │   ├── stream-sniffer.js     # Modular headless stream sniffer router
 │   │   ├── sniffers/
-│   │   │   ├── base-sniffer.js   # Dynamic CDN Header Registry, cache & headless Chromium runner
-│   │   │   ├── miruro-sniffer.js # Miruro & strm.cx Anime Sniffer with Sub/Dub discovery
-│   │   │   ├── videa-sniffer.js  # Hungarian Anime & Video Host Sniffer (Videa, JobbMintATv, Indavideo)
-│   │   │   └── generic-sniffer.js# Universal HTML5 Video & fallback sniffer
-│   │   ├── ipc.js            # Declarative IPC Registry with input validation & injected services
-│   │   └── server.js         # Local HTTP Server (`127.0.0.1:4500`) with dynamic CommandRegistry
-│   ├── index.html        # Player DOM: Top Header, Left Library Sidebar, Center Video Stage,
-│   │                     #   Right Queue/Bookmarks Drawer, Bottom Bar, Popovers & Settings Modal
-│   ├── styles.css        # Design tokens (--accent, --accent-rgb), 9 color themes, cat iconography,
-│   │                     #   Juxtopposed [ON|OFF] switches, seekbar & glassmorphic surfaces
-│   ├── icons.js          # Crisp inline vector SVGs matching the redesign's iconography & custom cat
-│   └── app.js            # Core Player State, Web Audio 200% Gain + EQ + Visualizer, offscreen
-│                         #   hover-thumbnail generator, SRT/VTT subtitle engine & AI IPC handler
+│   │   │   ├── base-sniffer.js   # Isolated headless partition, SSRF & private-IP guards, CDN headers
+│   │   │   ├── miruro-sniffer.js # Miruro / strm.cx sniffer
+│   │   │   ├── videa-sniffer.js  # Videa / Indavideo / JobbMintATv sniffer
+│   │   │   └── generic-sniffer.js# Universal HTML5 video & fallback sniffer
+│   │   ├── anime-skip-resolver.js# AniList + AniSkip lookup & in-memory contiguous chapter generator
+│   │   ├── server.js             # Local HTTP server (`127.0.0.1:4500`) with CommandRegistry
+│   │   ├── session.js            # Session persistence, taskbar thumbar buttons & desktop shortcuts
+│   │   ├── updater.js            # Fail-closed HTTPS auto-updater with SHA-256 & PE header validation
+│   │   └── logger.js             # Structured prefixed logger with file backup
+│   ├── vendor/
+│   │   └── hls.min.js            # Bundled hls.js for direct HLS streaming
+│   ├── index.html                # Player DOM: Titlebar, Sidebars, Video Stage, Seekbar, Popovers, Settings
+│   ├── styles.css                # CSS custom properties, 9 themes, glassmorphic layout & animations
+│   ├── icons.js                  # Inline SVG iconography
+│   ├── renderer-helpers.js       # Shared renderer utilities & formatting helpers
+│   ├── audio-engine.js           # Web Audio 200% GainNode, EQ, DRC, peak limiter & visualizer
+│   ├── subtitle-engine.js        # Subtitle cue parser, O(log N) binary search, Inserts/Forced & styling
+│   ├── chapter-engine.js         # Chapter markers, segment navigation & Skip prompt alignment
+│   ├── sidebar-library.js        # Left library browser & pinned directories
+│   ├── sidebar-details.js        # Media container/stream metadata inspector
+│   ├── drawer-queue.js           # Right playback queue, bookmarks & watched-episode indicators
+│   ├── hotkey-engine.js          # Keyboard shortcuts & hold-to-2x speed handling
+│   └── app.js                    # Core playback state machine & renderer module orchestration
 └── tests/
-    └── test-suite.js     # Automated regression test suite (syntax, IoC, security, semver, anime, range)
+    └── test-suite.js             # Automated regression & security test suite
 ```
 
 ## 3. Design System & Theme Variables (`src/styles.css`)
-All accent colors are driven by two CSS custom properties on `:root`:
+Accent colors are driven by two CSS custom properties on `:root`:
 - `--accent`: Hex or CSS color (default Traffic Cone Orange `#E07A16`)
-- `--accent-rgb`: Comma-separated RGB triplet (`224, 122, 22`) used for translucent fills like the signature dark-tinted seekbar fill (`rgba(var(--accent-rgb), 0.28)`).
+- `--accent-rgb`: Comma-separated RGB triplet (`224, 122, 22`) used for translucent tints such as the seekbar fill (`rgba(var(--accent-rgb), 0.28)`).
 
 9 built-in presets in `src/app.js` (`ACCENT_PRESETS`):
 `orange`, `amber`, `lime`, `emerald`, `cyan`, `blue`, `purple`, `magenta`, `rose`.
 
-## 4. Built-in Local AI Control API (`http://127.0.0.1:4500`)
-While CopyCat media player is running, it hosts a lightweight local JSON HTTP server on `127.0.0.1:4500` so any AI assistant, CLI tool, PowerShell script, or MCP tool can inspect and control playback in real time.
+## 4. Local HTTP Control API (`http://127.0.0.1:4500`)
+While CopyCat media player is running, it hosts a local JSON HTTP server on `127.0.0.1:4500` so CLI tools, PowerShell scripts, and desktop AI assistants can inspect and control playback in real time.
 
-> **Security Model:** Port 4500 strictly binds to `127.0.0.1` (loopback only) and enforces Origin & `Sec-Fetch-Site: cross-site` inspection to reject unauthorized external web browser requests on control/status endpoints with `403 Forbidden`, while permitting internal fragmented MP4 media streaming (`/api/stream`, `/api/thumb`) from Electron's renderer. By design, any local user-level process/script on the host machine can inspect and control the player. Never bridge or expose port 4500 directly to external or public networks.
+> **Security Model:** Port 4500 strictly binds to `127.0.0.1` (loopback only), validates loopback `Host` headers to prevent DNS rebinding, and rejects cross-site browser requests (`Origin` / `Sec-Fetch-Site: cross-site`) on control/status endpoints with `403 Forbidden`, while serving internal fragmented-MP4 media streams (`/api/stream`, `/api/thumb`) to Electron's renderer. Never expose port 4500 to external networks.
 
 ### Endpoints
 - **`GET http://127.0.0.1:4500/`** — Self-documenting API schema & available commands.
@@ -69,6 +83,7 @@ While CopyCat media player is running, it hosts a lightweight local JSON HTTP se
   ```json
   {
     "app": "CopyCat media player",
+    "version": "1.4.0",
     "playing": true,
     "title": "example.mp4",
     "filePath": "C:\\Videos\\example.mp4",
@@ -79,11 +94,11 @@ While CopyCat media player is running, it hosts a lightweight local JSON HTTP se
     "speed": 1,
     "accent": "orange",
     "queueLength": 4,
-    "streamEngine": "ffmpeg-live"
+    "streamEngine": "native"
   }
   ```
-- **`GET http://127.0.0.1:4500/api/stream?path=...&start=0&vcodec=h264`** — Zero-disk FFmpeg fragmented MP4 live stream for non-Chromium containers/codecs.
-- **`GET http://127.0.0.1:4500/api/thumb?path=...&t=120`** — Instant on-demand MJPEG seekbar hover preview frame generator for streamed media.
+- **`GET http://127.0.0.1:4500/api/stream?path=...&start=0&vcodec=h264`** — On-the-fly FFmpeg fragmented-MP4 stream for containers/codecs not natively decoded by Chromium.
+- **`GET http://127.0.0.1:4500/api/thumb?path=...&t=120`** — On-demand hover preview frame generator for streamed media.
 - **`POST http://127.0.0.1:4500/api/control`** — Execute an action:
   ```json
   { "action": "togglePlay" }
@@ -91,37 +106,39 @@ While CopyCat media player is running, it hosts a lightweight local JSON HTTP se
   Supported `action` values:
   - `"play"`, `"pause"`, `"togglePlay"`, `"stop"`, `"next"`, `"prev"`
   - `"seek"` with `"value": 120` (seconds) or `"delta": 10` (relative seconds)
-  - `"volume"` with `"value": 125` (`0` to `200`, supports 200% VLC boost!)
-  - `"mute"`, `"toggleFullscreen"`, `"togglePip"`
+  - `"volume"` with `"value": 125` (`0` to `200`)
+  - `"mute"`, `"toggleFullscreen"`, `"togglePip"`, `"bringToFront"`, `"close"`, `"restoreSession"`
   - `"speed"` with `"value": 1.25` (`0.25` to `2.0`)
-  - `"setAccent"` with `"value": "cyan"` (any preset name or `#RRGGBB` hex color!)
-  - `"openFile"` with `"filePath": "C:\\path\\to\\video.mp4"`
-  - `"openFolder"` with `"folderPath": "C:\\path\\to\\folder"`
+  - `"setAccent"` with `"value": "cyan"` (preset name or `#RRGGBB` hex color)
+  - `"openFile"` with `"filePath": "C:\\Videos\\example.mp4"`
+  - `"openFolder"` with `"folderPath": "C:\\Videos"`
 
-### PowerShell One-Liner Examples for AI Agents
+### PowerShell Examples
 ```powershell
-# Check what is playing
+# Check playback status
 Invoke-RestMethod http://127.0.0.1:4500/api/status
 
-# Switch theme to purple
+# Switch accent theme to purple
 Invoke-RestMethod -Method Post http://127.0.0.1:4500/api/control -ContentType "application/json" -Body '{"action":"setAccent","value":"purple"}'
 
 # Open a local video file
-Invoke-RestMethod -Method Post http://127.0.0.1:4500/api/control -ContentType "application/json" -Body '{"action":"openFile","filePath":"C:\\Users\\Schual\\Desktop\\video.mp4"}'
+Invoke-RestMethod -Method Post http://127.0.0.1:4500/api/control -ContentType "application/json" -Body '{"action":"openFile","filePath":"C:\\Videos\\example.mp4"}'
 ```
 
 ---
 
-## 5. Automated Anime Opening & Ending Skip Architecture
-- **AniList & AniSkip Pipeline (`src/main/anime-skip-resolver.js`)**: Automatically extracts clean series titles and episode numbers from video filenames or stream titles, resolves MyAnimeList IDs via AniList's public GraphQL API, and retrieves crowdsourced opening (`op`) and ending (`ed`) interval timestamps via the AniSkip API.
-- **Strict Verification (Zero Guessing)**: Metadata strictly uses verified crowdsourced intervals for that specific episode. Incomplete or missing intervals are never fabricated, guessed, or inherited across candidate episodes.
-- **Contiguous Chapters & FFmpeg Atoms**: Contiguous chapters (`Prologue` -> `Opening` -> `Episode` [-> `Ending`]) are baked directly into downloaded MP4 files using FFmpeg stream-copy (`-map_chapters 1 -map_metadata 1 -c copy -movflags +faststart`) without re-encoding or quality loss.
-- **Hardware-Isolated UI Overlay**: The floating skip button (`.skip-segment-btn` in `src/styles.css`) is styled in signature CopyCat orange (`var(--accent)`), features a tactile `Tab` hotkey badge and vector SVG icon, uses GPU layer isolation (`transform: translateZ(0); will-change: transform, opacity;`), and `showSkipSegmentPrompt` in `src/app.js` guards against per-tick DOM reflows.
+## 5. Chapters, Anime Skip & Subtitle Classification
+- **Embedded Chapters First, Optional AniSkip Fallback**: If a media file contains embedded chapters, CopyCat uses them directly. When no embedded chapters exist and **Online AniSkip Fallback** is enabled in Settings → Playback, `src/main/anime-skip-resolver.js` queries AniList and AniSkip for verified OP/ED intervals and generates contiguous in-memory chapters (`Prologue`, `Opening`, `Episode`, `Ending`, `Preview`) without modifying source files.
+- **MP4 `mov_text` Inserts/Forced Subtitle Detection (`src/main/media-resolver.js` & `src/app.js`)**: FFprobe queries stream dispositions alongside tags so forced tracks (which in FFmpeg-muxed MP4s carry both `disposition.forced=1` and `disposition.default=1`) are accurately classified as `isForced: true`. Inserts/Forced tracks are controlled strictly by the **Show Insert / Forced Subtitles** toggle matched to the active audio language, while regular dialogue tracks appear cleanly in the **Embedded Subtitle** dropdown without `(Original)` suffixes.
+- **Preferred Audio & Fallback Subtitles**: `applyLanguagePreferencesOnLoad()` selects the user's preferred audio language when available and automatically activates fallback subtitles when the file lacks the preferred audio language.
 
 ## 6. Security & Audio DSP Hardening
-- **HTTP Origin Guard & DNS Rebinding Shield (`src/main/server.js`)**: Port 4500 enforces strict loopback `Host` header checks (`127.0.0.1`, `localhost`, `::1`) to prevent DNS rebinding attacks from attacker-controlled domains. It blocks cross-site browser requests (`Sec-Fetch-Site: cross-site`), untrusted null origins on `/api/control`, and external web domains with `403 Forbidden` to prevent CSRF, while seamlessly routing internal fragmented MP4 media streaming (`/api/stream`, `/api/thumb`).
-- **Headless Stream Sniffer Isolation (`src/main/sniffers/base-sniffer.js`)**: Ephemeral, isolated browser partitions with all device permissions denied (`setPermissionRequestHandler`), popup window creation blocked (`setWindowOpenHandler` deny), protocols restricted strictly to `http:` and `https:`, and subframe redirects to loopback addresses blocked.
-- **Hardware-Accelerated Stream Passthrough (`src/main/stream-manager.js`)**: Real-time FFmpeg live stream automatically detects H.264 video streams and utilizes zero-copy (`-c:v copy`) video passthrough with stereo AAC audio, eliminating CPU transcoding overhead and providing instant playback and seeking for MPEG-TS containers.
-- **Two-Stage Safety Peak Limiter & Soft Clipper (`src/app.js`)**: Positioned downstream of the 200% GainNode, combining a fast-attack `DynamicsCompressorNode` (threshold: `-0.5 dBFS`, ratio: `20:1`, attack: `0.002s`, release: `0.05s`) with a 2x-oversampled hyperbolic tangent (`tanh`) `WaveShaperNode` soft-clipper to attenuate digital overshoot and protect speaker hardware and ear health during heavy volume amplification.
-- **Atomic Updater Integrity & SHA-256 Verification (`src/main/updater.js`)**: Enforces HTTPS, stages downloads into atomic `.part` files, extracts trusted SHA-256 checksums from GitHub release manifests or release notes, enforces cryptographic hash matching before execution, and validates Windows PE `MZ` binary headers.
-- **Automated Regression Suite (`tests/test-suite.js`)**: Run via `npm test` or `npm run lint` across syntax, IoC container, updater semver, cryptographic checksums, DNS rebinding guards, security origin filters, and media processing services.
+- **HTTP Origin & DNS Rebinding Guard (`src/main/server.js`)**: Enforces loopback `Host` checks (`127.0.0.1`, `localhost`, `::1`), blocks `Sec-Fetch-Site: cross-site`, and rejects external web origins with `403 Forbidden`.
+- **Validated Media Protocol & Folder IPC (`src/main/media-resolver.js`, `src/main/ipc.js`)**: `media:///` rejects traversal, null bytes, alternate data streams, non-media extensions, and sensitive OS/credential directories; `shell:openFolder` strictly validates that the target exists and is a directory before calling `shell.openPath`.
+- **Headless Stream Sniffer Isolation (`src/main/sniffers/base-sniffer.js`)**: Ephemeral session partitions with all device permissions denied, popups blocked, protocols restricted to `http:`/`https:`, and loopback / RFC 1918 / link-local IP navigation blocked across frames.
+- **Two-Stage Audio Peak Limiter (`src/audio-engine.js`)**: Combines a fast-attack `DynamicsCompressorNode` (`-0.5 dBFS`, `20:1`, `2ms` attack) with a 2x-oversampled `tanh` `WaveShaperNode` soft-clipper downstream of the 200% `GainNode`.
+- **Fail-Closed Auto-Updater (`src/main/updater.js`)**: Enforces HTTPS, downloads atomically to `.part`, requires a 64-character SHA-256 checksum bound to the exact asset filename (from release notes or companion `SHA256SUMS.txt`), and verifies Windows PE `MZ` headers before launching an update.
+
+## 7. Decoupled Architecture ("Back to the Roots")
+- Heavy downloading, season batch processing, and offline media editing tools have been moved out into the standalone **FetchCat** companion application.
+- CopyCat media player stays focused on fast local and direct network playback, clean multi-track audio/subtitle handling, chapter navigation, Web Audio DSP, and local HTTP automation.

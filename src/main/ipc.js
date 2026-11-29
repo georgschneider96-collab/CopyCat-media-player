@@ -23,6 +23,14 @@ function pathExists(p) {
   }
 }
 
+function isDirectoryPath(p) {
+  try {
+    return isValidPathString(p) && fs.existsSync(p) && fs.statSync(p).isDirectory();
+  } catch {
+    return false;
+  }
+}
+
 /**
  * Declarative IPC Handlers Map
  * Each handler receives injected services: { window, media, session, updater }
@@ -308,8 +316,10 @@ const IPC_HANDLERS = {
       });
 
       if (result.canceled || !result.filePaths.length) return null;
-      const items = result.filePaths.map((p) => media.buildItem(p));
-      const folder = media.scanFolder(items[0].folderPath);
+      const items = await Promise.all(
+        result.filePaths.map((p) => (media.buildItemAsync ? media.buildItemAsync(p) : media.buildItem(p)))
+      );
+      const folder = await (media.scanFolderAsync ? media.scanFolderAsync(items[0].folderPath) : media.scanFolder(items[0].folderPath));
       return { items, folder };
     }
   },
@@ -325,19 +335,19 @@ const IPC_HANDLERS = {
       });
 
       if (result.canceled || !result.filePaths.length) return null;
-      return media.scanFolder(result.filePaths[0]);
+      return media.scanFolderAsync ? media.scanFolderAsync(result.filePaths[0]) : media.scanFolder(result.filePaths[0]);
     }
   },
 
   'dialog:openSubtitle': {
     type: 'handle',
-    description: 'Open native file picker for subtitle file (.srt, .vtt)',
+    description: 'Open native file picker for subtitle file (.srt, .vtt, .ass, .ssa)',
     handler: async ({ window }) => {
       const win = window.getWindow();
       const result = await dialog.showOpenDialog(win, {
-        title: 'Load Subtitle File (.srt, .vtt)',
+        title: 'Load Subtitle File (.srt, .vtt, .ass, .ssa)',
         properties: ['openFile'],
-        filters: [{ name: 'Subtitles', extensions: ['srt', 'vtt'] }]
+        filters: [{ name: 'Subtitles', extensions: ['srt', 'vtt', 'ass', 'ssa'] }]
       });
 
       if (result.canceled || !result.filePaths.length) return null;
@@ -358,19 +368,57 @@ const IPC_HANDLERS = {
       const valid = paths.filter((p) => pathExists(p));
       if (!valid.length) return null;
 
-      const collectedMediaItems = [];
-      let primaryFolder = null;
+      // If any path is a directory, delegate to async runner to avoid main thread freeze
+      const hasDirectory = valid.some((p) => {
+        try { return fs.statSync(p).isDirectory(); } catch { return false; }
+      });
 
+      if (hasDirectory) {
+        return (async () => {
+          const collectedMediaItems = [];
+          let primaryFolder = null;
+
+          for (const p of valid) {
+            try {
+              const st = fs.statSync(p);
+              if (st.isDirectory()) {
+                const scanned = await (media.scanFolderAsync ? media.scanFolderAsync(p) : media.scanFolder(p));
+                if (!primaryFolder) primaryFolder = scanned;
+                if (scanned.items && scanned.items.length) {
+                  collectedMediaItems.push(...scanned.items);
+                }
+              } else if (st.isFile() && media.MEDIA_EXTENSIONS.has(path.extname(p).toLowerCase())) {
+                collectedMediaItems.push(media.buildItemAsync ? await media.buildItemAsync(p) : media.buildItem(p));
+              }
+            } catch (err) {
+              logger.warn(`Error resolving path "${p}":`, err.message);
+            }
+          }
+
+          const subPaths = valid.filter((p) => media.SUB_EXTENSIONS.includes(path.extname(p).toLowerCase()));
+          if (!collectedMediaItems.length && subPaths.length) {
+            return {
+              subtitleOnly: {
+                filePath: subPaths[0],
+                name: path.basename(subPaths[0]),
+                content: fs.readFileSync(subPaths[0], 'utf8')
+              }
+            };
+          }
+
+          if (!collectedMediaItems.length) return null;
+          if (!primaryFolder) {
+            primaryFolder = await (media.scanFolderAsync ? media.scanFolderAsync(collectedMediaItems[0].folderPath) : media.scanFolder(collectedMediaItems[0].folderPath));
+          }
+          return { items: collectedMediaItems, folder: primaryFolder };
+        })();
+      }
+
+      const collectedMediaItems = [];
       for (const p of valid) {
         try {
           const st = fs.statSync(p);
-          if (st.isDirectory()) {
-            const scanned = media.scanFolder(p);
-            if (!primaryFolder) primaryFolder = scanned;
-            if (scanned.items && scanned.items.length) {
-              collectedMediaItems.push(...scanned.items);
-            }
-          } else if (st.isFile() && media.MEDIA_EXTENSIONS.has(path.extname(p).toLowerCase())) {
+          if (st.isFile() && media.MEDIA_EXTENSIONS.has(path.extname(p).toLowerCase())) {
             collectedMediaItems.push(media.buildItem(p));
           }
         } catch (err) {
@@ -402,9 +450,7 @@ const IPC_HANDLERS = {
       }
 
       if (!collectedMediaItems.length) return null;
-      if (!primaryFolder) {
-        primaryFolder = media.scanFolder(collectedMediaItems[0].folderPath);
-      }
+      const primaryFolder = media.scanFolderSync ? media.scanFolderSync(collectedMediaItems[0].folderPath) : media.scanFolder(collectedMediaItems[0].folderPath);
       return { items: collectedMediaItems, folder: primaryFolder };
     }
   },
@@ -413,8 +459,8 @@ const IPC_HANDLERS = {
     type: 'handle',
     description: 'Scan directory for media items and subfolders',
     validate: (folderPath) => pathExists(folderPath),
-    handler: ({ media }, _evt, folderPath) => {
-      return media.scanFolder(folderPath);
+    handler: async ({ media }, _evt, folderPath) => {
+      return media.scanFolderAsync ? media.scanFolderAsync(folderPath) : media.scanFolder(folderPath);
     }
   },
 
@@ -452,17 +498,17 @@ const IPC_HANDLERS = {
   'fs:saveSnapshot': {
     type: 'handle',
     description: 'Save player snapshot as PNG file to Pictures folder',
-    validate: (payload) => payload && typeof payload.dataUrl === 'string' && payload.dataUrl.startsWith('data:image/'),
-    handler: (_deps, _evt, { dataUrl, baseName }) => {
+    validate: (payload) => Boolean(payload && typeof payload.dataUrl === 'string' && payload.dataUrl.startsWith('data:image/')),
+    handler: async (_deps, _evt, { dataUrl, baseName }) => {
       try {
         const picturesDir = path.join(app.getPath('pictures'), 'CopyCat media player Snapshots');
-        fs.mkdirSync(picturesDir, { recursive: true });
+        await fs.promises.mkdir(picturesDir, { recursive: true });
         const safe = (baseName || 'snapshot').replace(/[<>:"/\\|?*]+/g, '_');
         const stamp = new Date().toISOString().replace(/[:.]/g, '-');
         const outPath = path.join(picturesDir, `${safe}_${stamp}.png`);
-        const base64 = dataUrl.replace(/^data:image\/png;base64,/, '');
-        fs.writeFileSync(outPath, Buffer.from(base64, 'base64'));
-        logger.info(`Snapshot saved to: ${outPath}`);
+        const base64 = dataUrl.replace(/^data:image\/[a-zA-Z+]+;base64,/, '');
+        await fs.promises.writeFile(outPath, Buffer.from(base64, 'base64'));
+        logger.info(`Snapshot saved asynchronously to: ${outPath}`);
         return { ok: true, outPath };
       } catch (err) {
         logger.error('Failed to save snapshot:', err.message);
@@ -523,6 +569,22 @@ const IPC_HANDLERS = {
     }
   },
 
+  'app:addRecentDocument': {
+    type: 'handle',
+    description: 'Add a played media file to Windows Taskbar Recent Documents Jump List',
+    validate: (filePath) => typeof filePath === 'string' && Boolean(filePath.trim()),
+    handler: (services, _event, filePath) => {
+      const electronApp = services?.app || (typeof app !== 'undefined' ? app : null);
+      if (electronApp && typeof electronApp.addRecentDocument === 'function' && typeof filePath === 'string') {
+        try {
+          electronApp.addRecentDocument(filePath);
+          return true;
+        } catch {}
+      }
+      return false;
+    }
+  },
+
   // ==========================================
   // GitHub Auto-Updater (Injected: updater, window)
   // ==========================================
@@ -549,12 +611,23 @@ const IPC_HANDLERS = {
     type: 'handle',
     description: 'Reveal item in Windows Explorer',
     validate: (filePath) => pathExists(filePath),
-    handler: (deps, _evt, filePath) => {
+    handler: (_deps, _evt, filePath) => {
       shell.showItemInFolder(filePath);
-      try {
-        const folderPath = path.dirname(filePath);
-        deps.downloader?.optimizeFolderView?.(folderPath, true);
-      } catch {}
+      return true;
+    }
+  },
+
+  'shell:openFolder': {
+    type: 'handle',
+    description: 'Open an existing directory directly in Windows Explorer',
+    validate: (folderPath) => isDirectoryPath(folderPath),
+    handler: async (_deps, _evt, folderPath) => {
+      const resolved = path.resolve(folderPath);
+      const errMsg = await shell.openPath(resolved);
+      if (errMsg) {
+        logger.warn(`Failed to open folder "${resolved}":`, errMsg);
+        return false;
+      }
       return true;
     }
   },
@@ -570,254 +643,23 @@ const IPC_HANDLERS = {
   },
 
   // ==========================================
-  // Stream & Downloader Controls (Injected: downloader)
+  // Stream Controls (Injected: streamResolver)
   // ==========================================
   'stream:probe': {
     type: 'handle',
     description: 'Probe a remote stream URL for metadata, format and title',
     validate: (url) => typeof url === 'string' && url.trim().length > 0,
-    handler: ({ downloader }, _evt, url) => {
-      return downloader.probeUrl(url);
+    handler: ({ streamResolver }, _evt, url) => {
+      return streamResolver.probeUrl(url);
     }
   },
 
-  'download:start': {
-    type: 'handle',
-    description: 'Start a stream or media download task',
-    validate: (payload) => payload && typeof payload.url === 'string' && payload.url.trim().length > 0,
-    handler: ({ downloader }, _evt, payload) => {
-      return downloader.startDownload(payload);
-    }
-  },
-
-  'download:queueSeason': {
-    type: 'handle',
-    description: 'Queue an entire season of episodes with sliding window and dedicated folder',
-    validate: (payload) => payload && typeof payload.url === 'string' && payload.url.trim().length > 0,
-    handler: ({ downloader }, _evt, payload) => {
-      return downloader.queueSeason(payload);
-    }
-  },
-
-  'download:haltAll': {
-    type: 'handle',
-    description: 'Emergency stop: halt all active and queued downloads and clear season backlog',
-    handler: ({ downloader }) => {
-      return downloader.haltAllDownloads();
-    }
-  },
-
-  'download:retry': {
-    type: 'handle',
-    description: 'Retry an individual failed or cancelled download task',
-    validate: (id) => typeof id === 'string' && id.trim().length > 0,
-    handler: ({ downloader }, _evt, id) => {
-      return downloader.retryDownload(id);
-    }
-  },
-
-  'download:incrementUrl': {
+  'stream:incrementUrl': {
     type: 'handle',
     description: 'Increment episode number in streaming URL preserving zero-padding',
     validate: (payload) => payload && typeof payload.url === 'string' && payload.url.trim().length > 0,
-    handler: ({ downloader }, _evt, { url, step }) => {
-      return downloader.incrementEpisodeUrl(url, step || 1);
-    }
-  },
-
-  'download:cancel': {
-    type: 'handle',
-    description: 'Cancel an active or queued download task',
-    validate: (id) => typeof id === 'string' && id.trim().length > 0,
-    handler: ({ downloader }, _evt, id) => {
-      return downloader.cancelDownload(id);
-    }
-  },
-
-  'download:getQueue': {
-    type: 'handle',
-    description: 'Get all active, queued, and completed download tasks',
-    handler: ({ downloader }) => {
-      return downloader.getQueue();
-    }
-  },
-
-  'download:getFolder': {
-    type: 'handle',
-    description: 'Get current download folder path',
-    handler: ({ downloader }) => {
-      return downloader.getDownloadFolder();
-    }
-  },
-
-  'download:setFolder': {
-    type: 'handle',
-    description: 'Set download folder path',
-    validate: (folder) => typeof folder === 'string' && folder.trim().length > 0,
-    handler: ({ downloader }, _evt, folder) => {
-      return downloader.setDownloadFolder(folder);
-    }
-  },
-
-  'download:chooseFolder': {
-    type: 'handle',
-    description: 'Open native folder picker for downloads location',
-    handler: ({ downloader }) => {
-      return downloader.chooseDownloadFolder();
-    }
-  },
-
-  'download:openFolder': {
-    type: 'handle',
-    description: 'Reveal download directory in Windows Explorer',
-    handler: ({ downloader }) => {
-      downloader.openDownloadFolder();
-      return true;
-    }
-  },
-
-  // ==========================================
-  // Media Editor & File Tools (Injected: mediaEditor, window)
-  // ==========================================
-  'media-editor:probe': {
-    type: 'handle',
-    description: 'Extract container metadata, audio/subtitle tracks and tags via FFprobe',
-    validate: (filePath) => typeof filePath === 'string' && filePath.trim().length > 0,
-    handler: async ({ mediaEditor }, _evt, filePath) => {
-      try {
-        const cleanPath = String(filePath || '').trim().replace(/^["']+|["']+$/g, '').trim();
-        const editorSvc = mediaEditor || require('./media-editor').mediaEditor;
-        const res = await editorSvc.probeMetadata(cleanPath);
-        return { success: true, ok: true, ...res };
-      } catch (err) {
-        return { success: false, ok: false, error: err.message };
-      }
-    }
-  },
-
-  'media-editor:convert': {
-    type: 'handle',
-    description: 'Convert or remux video/audio file with progress reporting',
-    validate: (opts) => opts && typeof opts.inputPath === 'string',
-    handler: ({ mediaEditor, window }, _evt, opts) => {
-      const win = window.getWindow();
-      const editorSvc = mediaEditor || require('./media-editor').mediaEditor;
-      return editorSvc.convertMedia(opts, (progress) => {
-        if (win && !win.isDestroyed()) {
-          win.webContents.send('media-editor:progress', progress);
-        }
-      });
-    }
-  },
-
-  'media-editor:cancel-job': {
-    type: 'handle',
-    description: 'Cancel an active media conversion or embedding job',
-    validate: (jobId) => typeof jobId === 'string' && jobId.trim().length > 0,
-    handler: ({ mediaEditor }, _evt, jobId) => {
-      const editorSvc = mediaEditor || require('./media-editor').mediaEditor;
-      return editorSvc.cancelJob(jobId);
-    }
-  },
-
-  'media-editor:search-subtitles': {
-    type: 'handle',
-    description: 'Search local companion subtitles and online OpenSubtitles repository',
-    handler: ({ mediaEditor }, _evt, queryOpts) => {
-      const editorSvc = mediaEditor || require('./media-editor').mediaEditor;
-      return editorSvc.searchSubtitles(queryOpts || {});
-    }
-  },
-
-  'media-editor:download-subtitle': {
-    type: 'handle',
-    description: 'Download online subtitle file to official CopyCat Subtitles folder or staged temp path',
-    validate: (url) => typeof url === 'string' && url.startsWith('http'),
-    handler: async ({ mediaEditor, downloader }, _evt, url, targetOrOpts) => {
-      try {
-        const editorSvc = mediaEditor || require('./media-editor').mediaEditor;
-        let resolvedOpts = targetOrOpts;
-        if (targetOrOpts && typeof targetOrOpts === 'object' && !targetOrOpts.baseDownloadFolder && downloader?.downloadFolder) {
-          resolvedOpts = { ...targetOrOpts, baseDownloadFolder: downloader.downloadFolder };
-        }
-        const res = await editorSvc.downloadSubtitle(url, resolvedOpts);
-        if (typeof res === 'string') {
-          return { success: true, ok: true, targetPath: res, outPath: res };
-        }
-        return { success: true, ok: true, ...res };
-      } catch (err) {
-        return { success: false, ok: false, error: err.message };
-      }
-    }
-  },
-
-  'media-editor:embed-subtitles': {
-    type: 'handle',
-    description: 'Embed or burn subtitle file into video container',
-    validate: (opts) => opts && typeof opts.inputPath === 'string' && typeof opts.subPath === 'string',
-    handler: ({ mediaEditor, window }, _evt, opts) => {
-      const win = window.getWindow();
-      const editorSvc = mediaEditor || require('./media-editor').mediaEditor;
-      return editorSvc.embedSubtitles(opts, (progress) => {
-        if (win && !win.isDestroyed()) {
-          win.webContents.send('media-editor:progress', progress);
-        }
-      });
-    }
-  },
-
-  'media-editor:apply-metadata': {
-    type: 'handle',
-    description: 'Write container and stream metadata tags into video file via FFmpeg',
-    validate: (opts) => opts && typeof opts.inputPath === 'string',
-    handler: ({ mediaEditor }, _evt, opts) => {
-      const editorSvc = mediaEditor || require('./media-editor').mediaEditor;
-      return editorSvc.applyMetadata(opts);
-    }
-  },
-
-  'media-editor:lookup-metadata': {
-    type: 'handle',
-    description: 'Look up online episode/series/movie metadata from TVMaze, AniList, and iTunes',
-    handler: ({ mediaEditor }, _evt, queryOpts) => {
-      const editorSvc = mediaEditor || require('./media-editor').mediaEditor;
-      return editorSvc.lookupOnlineMetadata(queryOpts || {});
-    }
-  },
-
-  'dialog:open-video-file': {
-    type: 'handle',
-    description: 'Open native file picker for video media files',
-    handler: async ({ window }) => {
-      const { dialog } = require('electron');
-      const win = window.getWindow();
-      const res = await dialog.showOpenDialog(win, {
-        title: 'Select Video File for Editing / Conversion',
-        properties: ['openFile'],
-        filters: [
-          { name: 'Video Files', extensions: ['mp4', 'mkv', 'webm', 'avi', 'mov', 'ts', 'm4v', 'flv'] },
-          { name: 'All Files', extensions: ['*'] }
-        ]
-      });
-      return (!res.canceled && res.filePaths.length > 0) ? res.filePaths[0] : null;
-    }
-  },
-
-  'dialog:open-subtitle-file': {
-    type: 'handle',
-    description: 'Open native file picker for subtitle files',
-    handler: async ({ window }) => {
-      const { dialog } = require('electron');
-      const win = window.getWindow();
-      const res = await dialog.showOpenDialog(win, {
-        title: 'Select Subtitle File',
-        properties: ['openFile'],
-        filters: [
-          { name: 'Subtitle Files', extensions: ['srt', 'vtt', 'ass', 'sub', 'ssa'] },
-          { name: 'All Files', extensions: ['*'] }
-        ]
-      });
-      return (!res.canceled && res.filePaths.length > 0) ? res.filePaths[0] : null;
+    handler: ({ streamResolver }, _evt, { url, step }) => {
+      return streamResolver.incrementEpisodeUrl(url, step || 1);
     }
   },
 
@@ -851,6 +693,9 @@ function registerIpcRegistry(containerOrServices) {
     stream: containerOrServices.has && containerOrServices.has('stream')
       ? containerOrServices.get('stream')
       : containerOrServices.stream,
+    streamResolver: containerOrServices.has && containerOrServices.has('streamResolver')
+      ? containerOrServices.get('streamResolver')
+      : (containerOrServices.streamResolver || require('./stream-resolver').streamResolver),
     media: containerOrServices.has && containerOrServices.has('media')
       ? containerOrServices.get('media')
       : containerOrServices.media,
@@ -859,13 +704,7 @@ function registerIpcRegistry(containerOrServices) {
       : containerOrServices.session,
     updater: containerOrServices.has && containerOrServices.has('updater')
       ? containerOrServices.get('updater')
-      : containerOrServices.updater,
-    downloader: containerOrServices.has && containerOrServices.has('downloader')
-      ? containerOrServices.get('downloader')
-      : containerOrServices.downloader,
-    mediaEditor: containerOrServices.has && containerOrServices.has('mediaEditor')
-      ? containerOrServices.get('mediaEditor')
-      : (containerOrServices.mediaEditor || require('./media-editor').mediaEditor)
+      : containerOrServices.updater
   };
 
   logger.info(`Registering ${Object.keys(IPC_HANDLERS).length} declarative IPC channels with injected services...`);

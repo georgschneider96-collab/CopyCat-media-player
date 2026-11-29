@@ -59,7 +59,7 @@ function extractExpectedSha256(release, asset) {
   // 1. Filename-bound hash: `<hash> *CopyCat-Setup.exe` or `CopyCat-Setup.exe: <hash>`
   if (assetName) {
     const escapedName = assetName.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-    const nameBoundPattern = new RegExp(`([a-fA-F0-9]{64})\\s+[*]?${escapedName}|${escapedName}[:\\s]+([a-fA-F0-9]{64})`, 'i');
+    const nameBoundPattern = new RegExp(`(?:^|[\\r\\n])\\s*([a-fA-F0-9]{64})\\s+[*]?${escapedName}|(?:^|[\\r\\n])\\s*${escapedName}[:\\s]+([a-fA-F0-9]{64})`, 'i');
     const match = body.match(nameBoundPattern);
     if (match) return (match[1] || match[2]).toLowerCase();
   }
@@ -72,24 +72,70 @@ function extractExpectedSha256(release, asset) {
 }
 
 /**
- * Fetch remote companion .sha256 checksum file
+ * Parse companion checksum file content, strictly bound to target assetName if provided
+ * @param {string} content
+ * @param {string} assetName
+ * @returns {string|null}
+ */
+function parseCompanionSha256(content, assetName = '') {
+  if (!content || typeof content !== 'string') return null;
+  const trimmed = content.trim();
+
+  // 1. Filename-bound hash in multi-line checksum files (e.g. SHA256SUMS.txt)
+  if (assetName) {
+    const escapedName = assetName.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    const nameBound = trimmed.match(new RegExp(`(?:^|[\\r\\n])\\s*([a-fA-F0-9]{64})\\s+[*]?${escapedName}(?:[\\r\\n]|$)`
+      + `|(?:^|[\\r\\n])\\s*${escapedName}[:\\s]+([a-fA-F0-9]{64})(?:[\\r\\n]|$)`, 'i'));
+    if (nameBound) return (nameBound[1] || nameBound[2]).toLowerCase();
+
+    // If file is YAML (e.g. latest.yml), check for filename followed by sha256 property
+    const yamlAssetMatch = trimmed.match(new RegExp(`(?:url|path):\\s*${escapedName}[\\s\\S]*?sha256:\\s*([a-fA-F0-9]{64})`, 'i'));
+    if (yamlAssetMatch) return yamlAssetMatch[1].toLowerCase();
+  }
+
+  // If content is an Electron Builder YAML manifest (contains version: or sha512:),
+  // only accept if explicit sha256 is declared; do NOT misinterpret sha512 or git commits as sha256.
+  if (/^version:\s*/m.test(trimmed) || /sha512:\s*/i.test(trimmed)) {
+    const explicitYamlSha256 = trimmed.match(/sha256:\s*([a-fA-F0-9]{64})/i);
+    if (explicitYamlSha256) return explicitYamlSha256[1].toLowerCase();
+    return null;
+  }
+
+  // 2. Dedicated single-line or single-hash checksum file
+  const lines = trimmed.split(/\r?\n/).map(l => l.trim()).filter(Boolean);
+  if (lines.length === 1) {
+    const singleMatch = lines[0].match(/([a-fA-F0-9]{64})/);
+    if (singleMatch) return singleMatch[1].toLowerCase();
+  }
+
+  return null;
+}
+
+/**
+ * Fetch remote companion .sha256 checksum file with HTTPS and filename binding
  * @param {string} url
+ * @param {string} assetName
  * @param {number} maxRedirects
  * @returns {Promise<string|null>}
  */
-function fetchCompanionSha256(url, maxRedirects = 4) {
+function fetchCompanionSha256(url, assetName = '', maxRedirects = 4) {
   return new Promise((resolve) => {
     if (!url || maxRedirects <= 0) return resolve(null);
+    try {
+      const parsed = new URL(url);
+      if (parsed.protocol !== 'https:') return resolve(null);
+    } catch {
+      return resolve(null);
+    }
     https.get(url, { headers: { 'User-Agent': 'CopyCat-Media-Player' }, timeout: 6000 }, (res) => {
       if (res.statusCode >= 300 && res.statusCode < 400 && res.headers.location) {
-        return fetchCompanionSha256(res.headers.location, maxRedirects - 1).then(resolve);
+        return fetchCompanionSha256(res.headers.location, assetName, maxRedirects - 1).then(resolve);
       }
       if (res.statusCode !== 200) return resolve(null);
       let content = '';
       res.on('data', chunk => content += chunk);
       res.on('end', () => {
-        const hashMatch = content.match(/([a-fA-F0-9]{64})/);
-        resolve(hashMatch ? hashMatch[1].toLowerCase() : null);
+        resolve(parseCompanionSha256(content, assetName));
       });
     }).on('error', () => resolve(null));
   });
@@ -143,10 +189,9 @@ function checkForUpdates() {
 
             checksumAsset = release.assets.find((a) =>
               a.name.endsWith('.sha256') ||
-              a.name.toLowerCase().includes('checksums') ||
               a.name.toLowerCase().includes('sha256sums') ||
-              a.name === 'latest.yml'
-            );
+              a.name.toLowerCase().includes('checksums')
+            ) || release.assets.find((a) => a.name === 'latest.yml');
           }
 
           const expectedSha256 = extractExpectedSha256(release, asset);
@@ -189,16 +234,21 @@ function checkForUpdates() {
 }
 
 /**
- * Download update setup asset with strict HTTPS, atomic staging, SHA-256 verification, and PE binary checks
+ * Download update setup asset with strict HTTPS, atomic staging, mandatory SHA-256 verification, and PE binary checks
  * @param {string} downloadUrl
  * @param {string} assetName
  * @param {Function} onProgress
- * @param {string|null} expectedSha256 Optional SHA-256 checksum to verify
+ * @param {string} expectedSha256 Mandatory verified SHA-256 checksum
  * @param {number} maxRedirects
  * @returns {Promise<string>} Downloaded verified file path
  */
 function downloadUpdateAsset(downloadUrl, assetName, onProgress, expectedSha256 = null, maxRedirects = 6) {
   return new Promise((resolve, reject) => {
+    // Fail closed: Mandatory verified SHA-256 checksum required
+    if (!expectedSha256 || !/^[a-fA-F0-9]{64}$/.test(expectedSha256)) {
+      return reject(new Error('Update aborted: Missing or malformed verified SHA-256 checksum for update asset'));
+    }
+
     const finalName = assetName || 'CopyCat-Update-Setup.exe';
     const destPath = path.join(os.tmpdir(), finalName);
     const tempPartPath = path.join(os.tmpdir(), `${finalName}.${Date.now()}.part`);
@@ -213,13 +263,20 @@ function downloadUpdateAsset(downloadUrl, assetName, onProgress, expectedSha256 
         return reject(new Error('Too many redirects while downloading update'));
       }
 
-      const parsed = new URL(currentUrl);
+      let parsed;
+      try {
+        parsed = new URL(currentUrl);
+      } catch (urlErr) {
+        cleanup();
+        return reject(new Error(`Invalid download URL: ${urlErr.message}`));
+      }
+
       if (parsed.protocol !== 'https:') {
         cleanup();
         return reject(new Error(`Insecure download protocol rejected: ${parsed.protocol}. Only HTTPS allowed.`));
       }
 
-      https.get({
+      const req = https.get({
         protocol: parsed.protocol,
         hostname: parsed.hostname,
         port: parsed.port || 443,
@@ -230,8 +287,13 @@ function downloadUpdateAsset(downloadUrl, assetName, onProgress, expectedSha256 
         }
       }, (res) => {
         if (res.statusCode >= 300 && res.statusCode < 400 && res.headers.location) {
-          const nextUrl = new URL(res.headers.location, currentUrl).href;
-          return get(nextUrl, redirectsLeft - 1);
+          try {
+            const nextUrl = new URL(res.headers.location, currentUrl).href;
+            return get(nextUrl, redirectsLeft - 1);
+          } catch (redErr) {
+            cleanup();
+            return reject(new Error(`Invalid redirect URL: ${redErr.message}`));
+          }
         }
 
         if (res.statusCode !== 200) {
@@ -271,16 +333,12 @@ function downloadUpdateAsset(downloadUrl, assetName, onProgress, expectedSha256 
               const computedSha256 = hash.digest('hex');
               logger.info(`Downloaded asset SHA-256: ${computedSha256}`);
 
-              if (expectedSha256) {
-                if (computedSha256.toLowerCase() !== expectedSha256.toLowerCase()) {
-                  cleanup();
-                  logger.error(`Cryptographic verification failure! Expected SHA-256: ${expectedSha256}, Got: ${computedSha256}`);
-                  return reject(new Error(`Checksum mismatch! Expected: ${expectedSha256}, Got: ${computedSha256}`));
-                }
-                logger.info(`Cryptographic SHA-256 verification successful: ${computedSha256}`);
-              } else {
-                logger.warn('No published expected SHA-256 checksum found for this release; proceeding with Windows PE binary header verification.');
+              if (computedSha256.toLowerCase() !== expectedSha256.toLowerCase()) {
+                cleanup();
+                logger.error(`Cryptographic verification failure! Expected SHA-256: ${expectedSha256}, Got: ${computedSha256}`);
+                return reject(new Error(`Checksum mismatch! Expected: ${expectedSha256}, Got: ${computedSha256}`));
               }
+              logger.info(`Cryptographic SHA-256 verification successful: ${computedSha256}`);
 
               // 3. Binary header validation (Windows PE MZ signature: 0x4D, 0x5A)
               const fd = fs.openSync(tempPartPath, 'r');
@@ -311,9 +369,17 @@ function downloadUpdateAsset(downloadUrl, assetName, onProgress, expectedSha256 
           cleanup();
           reject(err);
         });
-      }).on('error', (err) => {
+      });
+
+      req.on('error', (err) => {
         cleanup();
         reject(err);
+      });
+
+      req.setTimeout(30000, () => {
+        req.destroy();
+        cleanup();
+        reject(new Error('Update download timed out after 30s'));
       });
     }
 
@@ -340,13 +406,23 @@ async function downloadAndInstallUpdate(asset, win) {
     let expectedSha256 = asset.sha256 || null;
     if (!expectedSha256 && asset.checksumUrl) {
       try {
-        expectedSha256 = await fetchCompanionSha256(asset.checksumUrl);
+        expectedSha256 = await fetchCompanionSha256(asset.checksumUrl, asset.name);
         if (expectedSha256) {
           logger.info(`Retrieved companion SHA-256 checksum: ${expectedSha256}`);
         }
       } catch (chkErr) {
         logger.warn('Failed to fetch companion checksum:', chkErr.message);
       }
+    }
+
+    // Fail closed: Never launch or stage updates without verified SHA-256 checksum
+    if (!expectedSha256 || !/^[a-fA-F0-9]{64}$/.test(expectedSha256)) {
+      const errMsg = 'Update aborted: Missing verified SHA-256 checksum for update asset';
+      logger.error(errMsg);
+      if (win && !win.isDestroyed()) {
+        win.webContents.send('updater:error', { error: errMsg });
+      }
+      return { ok: false, error: errMsg };
     }
 
     const downloadedPath = await downloadUpdateAsset(
@@ -396,5 +472,7 @@ module.exports = {
   checkForUpdates,
   downloadUpdateAsset,
   downloadAndInstallUpdate,
-  extractExpectedSha256
+  extractExpectedSha256,
+  parseCompanionSha256,
+  fetchCompanionSha256
 };

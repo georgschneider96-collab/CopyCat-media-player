@@ -4,8 +4,10 @@
 
 # CopyCat Media Player
 
-**A modern, hardware-accelerated desktop media player for Windows.**  
-*Re-imagining classic media playback through a refined glassmorphic interface, zero-copy Direct Composition rendering, Web Audio DSP amplification, and native system integration.*
+**v1.4.0 — Back to the Roots**
+
+**A focused, lightweight desktop media player for Windows.**  
+*Built on Electron, HTML5 Video/Canvas, FFmpeg/FFprobe, and the Web Audio API — bringing Juxtopposed's VLC redesign concept to life with a modular playback core, HLS/direct streaming, multi-track audio and subtitle handling, chapter & anime skip tools, and a local HTTP automation API.*
 
 [![Release](https://img.shields.io/github/v/release/georgschneider96-collab/CopyCat-media-player?color=E07A16&label=Release&style=flat-square)](https://github.com/georgschneider96-collab/CopyCat-media-player/releases/latest)
 [![Platform](https://img.shields.io/badge/Platform-Windows%2010%20%7C%2011%20(x64)-blue?style=flat-square)](https://github.com/georgschneider96-collab/CopyCat-media-player)
@@ -18,71 +20,49 @@
 
 ## Overview
 
-**CopyCat Media Player** is a standalone, frameless desktop media player engineered for performance, precision, and modern design aesthetics. Built from the ground up on Electron, HTML5 Video/Canvas, and the Web Audio API, CopyCat brings Juxtopposed's viral *VLC After 25 Years* conceptual redesign to life with bespoke cat iconography branding, ultra-responsive gesture drawers, zero-latency local HTTP control, and native Windows shell integration.
+**CopyCat Media Player** is a standalone, frameless desktop media player for Windows inspired by Juxtopposed's *VLC After 25 Years* UI concept.
+
+With **v1.4.0 ("Back to the Roots")**, CopyCat returns to a streamlined, modular playback core: heavy download queues, batch workflows, and offline media editing tools have been decoupled into the companion **FetchCat** project, while the renderer has been refactored into dedicated modules for audio DSP, subtitles, chapters, library browsing, queue management, video inspection, and keyboard shortcuts.
 
 ---
 
 ## Key Features
 
-### 🎨 Refined Glassmorphic Interface
-- **Frameless Acrylic Canvas**: Custom title bar with window snapping, smooth maximize/restore transitions, and fluid drag-down gestures from fullscreen mode.
-- **Dynamic Accent System**: 9 built-in theme presets (*Traffic Cone Orange, Amber, Lime, Emerald, Cyan, Blue, Purple, Magenta, Rose*) powering coherent accents and tinted seekbar fills.
-- **Context-Aware Drawers**: Edge-gesture side panels—Left Library Navigator and Right Queue / Bookmarks Drawer—that glide smoothly into view and automatically defer rendering calculations when collapsed.
-- **Unobtrusive Controls**: Bottom playback bar, volume popovers, and settings auto-hide during video playback and restore instantly on mouse interaction.
+### Refined Frameless Interface
+- **Custom Titlebar & Folder Breadcrumb**: Frameless dark acrylic layout with window snapping, smooth fullscreen transitions, and a clickable folder breadcrumb that opens the current media directory directly in Windows Explorer.
+- **9 Built-In Accent Themes**: *Traffic Cone Orange, Amber, Lime, Emerald, Cyan, Blue, Purple, Magenta, Rose* plus custom hex color support driving CSS custom properties (`--accent`, `--accent-rgb`).
+- **Slide-Over Drawers & Auto-Sized Popovers**: Left Library & Video Details sidebar and Right Queue & Bookmarks drawer with clean, scroll-free bottom playback popovers that auto-hide during video playback.
 
-### ⚡ Hardware-Accelerated Video & Streaming Engine
-- **Direct Composition Zero-Copy Passthrough**: Active video playback bypasses intermediate CSS filter graphs (`filter: none`), enabling Chromium's Direct Composition swapchain to feed hardware-decoded video surfaces directly to the display with minimal GPU memory transfers.
-- **Chromium GPU Acceleration**: Configured with dedicated hardware decode switches (`enable-accelerated-video-decode`, `enable-accelerated-mjpeg-decode`) for smooth 4K/60fps and high-bitrate playback.
-- **RFC 7233 Byte-Range Protocol**: Native `media:///` protocol handler with 2MB highWaterMark buffering for instant non-blocking seeks across local NVMe/SSD files.
-- **Universal Format Demuxing**: Seamlessly plays standard HTML5 formats (`.mp4`, `.webm`) as well as extended media containers (`.mkv`, `.avi`, `.ts`, `.m2ts`, `.flv`, `.vob`, `.wmv`) through bundled background FFmpeg/FFprobe streaming services.
+### Local Media & Direct Network Streaming
+- **Hardware-Accelerated Chromium Playback**: Configures Chromium GPU decode flags (`enable-accelerated-video-decode`, `enable-accelerated-mjpeg-decode`) with an RFC 7233 byte-range `media:///` protocol handler for fast local seeking.
+- **Broad Container Compatibility**: Plays native HTML5 media (`.mp4`, `.webm`, `.mp3`, `.flac`, `.wav`, `.ogg`, `.m4a`, `.opus`) as well as extended containers (`.mkv`, `.avi`, `.ts`, `.m2ts`, `.flv`, `.vob`, `.wmv`) via bundled FFmpeg/FFprobe live fragmented-MP4 streaming with H.264 stream copy when compatible.
+- **Direct HTTP/HTTPS & HLS (`.m3u8`) Streaming**: Built-in `hls.js` playback, manifest inspection, quality/audio variant selection, isolated headless stream sniffer, and smart `+1 Ep` URL incrementing that preserves zero-padding.
 
-### 🔊 Studio-Grade Web Audio & Real-Time Visualizer
-- **True 200% Volume Boost**: Powered by native Web Audio `GainNode` processing for authentic acoustic amplification beyond 100%, backed by a downstream `DynamicsCompressorNode` brickwall limiter (-0.5 dBFS) to prevent digital clipping.
-- **Parametric Multi-Band Equalizer**: Built-in EQ presets (*Flat Studio, Bass Boost, Cinema Wide, Vocal Clarity, Night Softener*) with real-time biquad filtering.
-- **60fps Zero-Allocation Visualizer**: Real-time frequency spectrum visualizer engineered with pre-allocated typed arrays, cached color tokens, and cached 2D canvas contexts for 0ms garbage collection pauses.
+### Web Audio DSP & Visualizer
+- **200% Volume Boost with Peak Protection**: Web Audio `GainNode` amplification up to 200%, backed by a downstream two-stage safety chain (`DynamicsCompressorNode` at 20:1 ratio / `-0.5 dBFS` threshold followed by a 2x-oversampled `tanh` `WaveShaperNode` soft-clipper) to curb harsh digital clipping.
+- **Multi-Band Equalizer & Night Mode (DRC)**: Built-in presets (*Flat Studio, Bass Boost, Cinema Wide, Vocal Clarity, Night Softener*) with live biquad filtering.
+- **Real-Time Audio Visualizer**: Frequency spectrum canvas renderer using pre-allocated typed arrays and cached styles.
 
-### 💬 Precision Subtitle & Dual-Audio Engine
-- **Autoplay Subtitles Toggle**: Dedicated toggle under Settings → Playback & Files to automatically activate matching subtitles upon media load or require manual hotkey (`C`) activation.
-- **O(log N) Binary Search Matching**: Instantaneous cue synchronization across thousands of subtitle lines, eliminating frame drops during dense dialogue sequences.
-- **Cue Equality Memoization**: Guards against redundant DOM reflows by updating the subtitle overlay only when active cue content changes.
-- **Native Dual Audio**: Automatic recognition of original and dub streams (`Japanese (Original)`, `English (Dub)`, or ISO language codes) in the audio drawer and keyboard hotkey cycling (`B`).
-- **Interactive Dialogue Timeline**: Displays subtitle cue density directly on the seekbar and provides keyboard subtitle delay synchronization (`Shift + G` / `Shift + H`).
+### Multi-Track Audio & Subtitle Engine
+- **Accurate Track Classification**: Uses FFprobe stream metadata and dispositions to display clean, human-readable audio labels (`Japanese (Original) [JPN]`, `English (Dub) [ENG]`) and subtitle labels (`English`, `German`, `German (Inserts)`, `English (SDH)`).
+- **Dedicated Inserts / Forced Subtitle Handling**: Accurately detects forced/inserts tracks (including MP4 `mov_text` tracks where both `forced=1` and `default=1` are set), isolates them from the full-dialogue subtitle dropdown, and lets you toggle them independently via **Show Insert / Forced Subtitles** matched to the active audio language.
+- **Preferred Audio & Fallback Subtitle Automation**: Configure your preferred audio language and automatic fallback subtitles when a file lacks your preferred audio track, plus optional autoplay subtitles and external `.srt`/`.vtt` loading.
+- **Fast Cue Lookup & Styling**: Binary-search cue synchronization with equality memoization, customizable font/size/color/background, and an interactive subtitle density timeline on the seekbar.
 
-### 🎌 Anime Skip & Contiguous Chapter Generation
-- **Dynamic Progression Bar Alignment**: The floating "Skip Segment [TAB]" prompt is dynamically positioned pixel-perfect to the horizontal start of the seekbar progression bar across all window sizes and layout changes.
-- **AniList & AniSkip Integration**: Strictly verified OP/ED intervals queried asynchronously without stalling local playback starts.
-- **Lossless Chapter Baking**: Generates contiguous, non-overlapping chapter markers (`Prologue`, `Opening`, `Episode`, `Ending`, `Preview`) and embeds them losslessly into MP4/MKV containers via FFmpeg stream-copy with safe backup rollback on NTFS.
+### Chapters & Anime Skip
+- **Embedded Chapters & Timeline Segments**: Reads container chapter markers and displays clickable segment boundaries directly on the seekbar.
+- **Configurable Online AniSkip Fallback**: Optional AniList/AniSkip integration (toggleable in **Settings → Playback**) fetches verified OP/ED skip intervals when a file has no embedded chapters and builds in-memory contiguous chapters (`Prologue`, `Opening`, `Episode`, `Ending`, `Preview`) without modifying source files.
+- **One-Key Skipping**: Press `Tab` (or click the floating Skip button aligned to the seekbar) to jump past openings, endings, or recaps, with optional Full Binge auto-skip mode.
 
-### 📥 Next-Episode, Multi-Link & Season Batch Downloader
-- **Zero-Dependency Stream Downloader**: Native HTTPS segment fetcher and bundled FFmpeg muxer producing single self-contained MP4 files with embedded subtitles and dual audio. Zero stray `.temp_*` or `.vtt` files.
-- **Fast URL Incrementing (`+1 Ep`)**: Smart pattern detector that recognizes query strings (`?ep=01`) and path slugs (`/episode-1`), automatically incrementing to the next episode while strictly preserving zero-padding.
-- **10-Episode Sliding Window Queue**: Download full seasons sequentially (1 active download at a time) with an in-memory backlog that feeds up to 10 active/pending items at a time without network saturation or bot detection.
-- **Just-In-Time (JIT) Headless Sniffing**: Webpage URLs are sniffed only right before each episode begins downloading, keeping background CPU and RAM usage minimal.
-- **Strict Option A Track Validation**: Enforces user language preferences (Japanese, English Dub, Dual Audio, specific subtitles). If an episode lacks the requested track, CopyCat flags it with a clear reason, skips downloading the wrong track, and seamlessly advances to the next episode.
-- **One-Click Retry**: Easily re-queue any skipped or failed episode directly from the download card with a single click.
-- **Dedicated Season Subfolders & Explorer View**: Season downloads automatically create and organize into `C:\Users\Schual\Downloads\CopyCat\<Series Name>\` with standardized filenames (`<Series Name> - Episode 01.mp4`), automatically configured with `desktop.ini` and Windows Explorer view settings to display as **Large Icons** (thumbnails) sorted in **Ascending** order without grouping.
-- **Emergency Halt All**: Instant kill-switch that safely terminates active FFmpeg processes, closes open sniffer windows, purges the season backlog, and resets the taskbar progress bar.
+### Power-User Controls & Windows Integration
+- **Live Hover Scrubbing**: Floating thumbnail preview card with LRU frame caching.
+- **Hold for 2.0x Speed**: Hold `Space` (or long-press the video canvas) to speed up to 2.0x and release to resume normal playback speed.
+- **Playback Utilities**: Auto-pause when minimized, Stop After Current Episode (`E`), Sleep Timer, Boss Key (`F12`), Always-on-Top Picture-in-Picture (`P` via bundled C# helper), Video Snapshots (`S`), and watched-episode indicators.
+- **Windows Shell Integration**: Registers 21 video and audio file associations, Windows Explorer context menu entries, Taskbar Thumbnail Toolbar controls, and System Media Transport Controls (SMTC).
 
-### 🎯 Power-User Tools & Playback Controls
-- **Live Hover Scrubbing**: Floating live thumbnail preview card with LRU frame caching for instant scrubbing precision.
-- **Hold for 2.0x Speed**: Press and hold `Space` or long-press the video canvas to smoothly boost playback to 2.0x with an animated HUD badge; release to restore normal speed.
-- **Auto-Pause When Minimized**: Automatically pauses playback upon minimizing to the taskbar and resumes upon restoring (with Picture-in-Picture immunity and pre-paused persistence).
-- **Stop After Current Episode (`E`)**: Complete the current file cleanly and stop playback automatically without advancing down the queue.
-- **Automated Sleep Timer**: Configurable graceful sleep timer (15m to 120m) with live status readout.
-- **Instant Boss Key (`F12`)**: Silences audio, pauses playback, exits fullscreen/PiP, and minimizes the window instantly.
-- **Always-on-Top Picture-in-Picture (`P`)**: Native Windows TopMost enforcement via compiled C# helper for guaranteed screen priority over other applications.
-- **Watched Episode Tracking**: Session-aware checkmarks and hover tags in the queue list to track series progress.
-
-### 🪟 Native Windows Integration & Non-Blocking Design
-- **100% Non-Blocking Main Process**: Zero synchronous child process spawns (`spawnSync`) on startup or hot paths; PATH tool lookup is resolved in memory, and desktop shortcuts are created asynchronously.
-- **Shell Associations**: Registers CopyCat as an official media viewer across 21 extensions (`.mp4`, `.mkv`, `.ts`, `.webm`, `.avi`, `.mov`, `.flac`, `.mp3`, `.opus`, etc.).
-- **Windows Explorer Context Menu**: Right-click any media file or directory to "Play with CopyCat media player".
-- **Taskbar Thumbnail Toolbar & SMTC**: Control playback directly from the Windows taskbar preview (Play/Pause, Next, Previous) and Windows System Media Transport Controls.
-
-### 🤖 Local AI & Script Automation Bridge
-- Hosts a high-performance local REST HTTP server on `127.0.0.1:4500` enabled with `TCP_NODELAY`.
-- Strictly protected against browser CSRF attacks via loopback origin checks and `Sec-Fetch-Site: cross-site` blocking.
-- Enables external scripts, CLI utilities, and AI assistants (Antigravity, Gemini, Copilot, Cursor) to inspect playback state and control the player programmatically via JSON payloads (`/api/status`, `/api/control`).
+### Local HTTP Control & Automation Bridge
+- Hosts a loopback-only REST HTTP server on `127.0.0.1:4500` (`/`, `/api/status`, `/api/control`) for local scripts, CLI utilities, and desktop AI assistants.
+- Enforces loopback `Host` validation, `Origin` verification, and `Sec-Fetch-Site: cross-site` blocking to protect against browser CSRF and DNS rebinding attacks.
 
 ---
 
@@ -93,20 +73,20 @@
 | `Space` / `K` | Toggle Play / Pause *(Hold Space >220ms for 2.0x Speed)* |
 | `F` / Double-Click | Toggle Fullscreen |
 | `M` | Toggle Audio Mute |
-| `Z` / `A` | **Cycle Aspect Ratio** *(Contain, Cover, Stretch, 16:9, 4:3, 21:9)* |
-| `B` | **Cycle Audio Track** *(Dual Audio switch between Original & Dub)* |
+| `Z` / `A` | Cycle Aspect Ratio *(Contain, Cover, Stretch, 16:9, 4:3, 21:9)* |
+| `B` | Cycle Audio Track |
 | `C` | Toggle Subtitles On / Off |
-| `PageDown` / `Ctrl + Right` | Jump to Next Chapter / Anime Segment |
-| `PageUp` / `Ctrl + Left` | Jump to Previous Chapter / Anime Segment |
-| `←` / `→` | Seek -5s / +5s *(Shift for ±15s, coalesced multi-tap)* |
-| `↑` / `↓` | Volume +5% / -5% *(Boost up to 200%)* |
+| `PageDown` / `Ctrl + Right` | Jump to Next Chapter / Segment |
+| `PageUp` / `Ctrl + Left` | Jump to Previous Chapter / Segment |
+| `←` / `→` | Seek -5s / +5s *(Shift for ±15s)* |
+| `↑` / `↓` | Volume +5% / -5% *(Up to 200% boost)* |
 | `[` / `]` | Playback Speed -0.25x / +0.25x |
-| `Tab` | Skip Intro / Outro / Segment *(Full Binge Mode available)* |
+| `Tab` | Skip Active Intro / Outro / Segment |
 | `E` | Toggle "Stop After Current Episode" |
 | `P` | Toggle Always-on-Top Picture-in-Picture (PiP) |
 | `Ctrl + B` | Add Timestamp Bookmark |
-| `S` / `Shift + S` | Capture & Save High-Resolution Video Snapshot |
-| `F12` | **Boss Key**: Instant Mute, Pause & Minimize |
+| `S` / `Shift + S` | Capture & Save Video Snapshot |
+| `F12` | Boss Key: Mute, Pause & Minimize |
 | `Ctrl + O` | Open Media File |
 | `Ctrl + F` | Open Media Folder |
 | `Ctrl + P` | Open Preferences & Themes |
@@ -116,19 +96,21 @@
 
 ## Installation
 
-### Option 1: Standalone Installer or Portable App (Recommended)
-Download the latest pre-compiled binaries from the [GitHub Releases](https://github.com/georgschneider96-collab/CopyCat-media-player/releases/latest) page:
-- **`CopyCat-media-player-Setup-x.x.x.exe`**: Complete Windows installer with file associations and desktop shortcut.
-- **`CopyCat-media-player-x.x.x-portable.exe`**: Zero-install standalone executable.
+### Option 1: Standalone Installer or Portable Executable (Recommended)
+Download the latest release binaries from [GitHub Releases](https://github.com/georgschneider96-collab/CopyCat-media-player/releases/latest):
+- **`CopyCat-media-player-Setup-1.4.0.exe`**: Windows installer with file associations and desktop/start-menu shortcuts.
+- **`CopyCat-media-player-1.4.0-portable.exe`**: Zero-install standalone portable executable.
+- **`SHA256SUMS.txt`**: Companion SHA-256 verification manifest used by CopyCat's built-in updater.
 
 ### Option 2: Run from Source
 
 #### Prerequisites
-- [Node.js](https://nodejs.org/) (v18.0.0 or higher recommended)
+- [Node.js](https://nodejs.org/) (v18 or higher)
 - npm (bundled with Node.js)
 - Windows 10 or 11 (64-bit)
+- Optional for extended container transcoding/probing when running from source: place `ffmpeg.exe` and `ffprobe.exe` in `bin/` (or ensure they are available on your system `PATH`).
 
-#### Setup & Execution
+#### Setup & Commands
 ```powershell
 # Clone the repository
 git clone https://github.com/georgschneider96-collab/CopyCat-media-player.git
@@ -137,19 +119,19 @@ cd CopyCat-media-player
 # Install dependencies
 npm install
 
-# Start CopyCat Media Player
+# Start CopyCat media player
 npm start
 
-# Run Automated Regression & Health Test Suite
+# Run automated test suite
 npm test
 ```
 
-#### Compiling Production Binaries
+#### Packaging Windows Binaries
 ```powershell
-# Package standard setup installer and portable executable to dist/
+# Build NSIS installer and portable executable into dist/
 npm run dist
 
-# Package portable executable only
+# Build portable executable only
 npm run dist:portable
 ```
 
@@ -159,42 +141,52 @@ npm run dist:portable
 
 ```text
 CopyCat Media Player/
-├── package.json              # App manifest, dependencies, and electron-builder packaging config
-├── main.js                   # Application bootstrap, GPU acceleration flags, single-instance lock
-├── preload.js                # Secure context bridge exposing window.copycat (and alias window.vlcopycat)
-├── AI_CONTEXT.md             # Deep technical specification & AI control schema guide
-├── README.md                 # Project documentation
+├── LICENSE                         # MIT License
+├── README.md                       # Project overview, features, shortcuts & setup
+├── AI_CONTEXT.md                   # Technical architecture & local HTTP API guide
+├── package.json                    # App manifest, scripts & electron-builder config
+├── main.js                         # Main process bootstrap, GPU flags & single-instance lock
+├── preload.js                      # Secure contextBridge exposing window.copycat
 ├── assets/
-│   ├── icon.ico              # Multi-resolution Windows application icon
-│   ├── icon.png              # High-resolution raster logo
-│   └── thumbar-*.png         # Windows taskbar thumbnail toolbar button icons
+│   ├── icon.ico                    # Multi-resolution Windows icon
+│   ├── icon.png                    # High-resolution logo
+│   └── thumbar-*.png               # Taskbar thumbnail toolbar icons
 ├── bin/
-│   ├── ffmpeg.exe            # Bundled static FFmpeg media processor
-│   ├── ffprobe.exe           # Bundled static FFprobe stream analyzer
-│   ├── launcher.cs           # C# Win32 desktop session redirector source
-│   ├── pip-helper.cs         # C# Win32 HWND TopMost enforcer source
-│   ├── pip-helper.exe        # Compiled always-on-top PiP helper binary
-│   ├── open_player.ps1       # PowerShell automation and session summoning script
-│   └── register_associations.ps1 # Comprehensive Windows file type association setup
+│   ├── launcher.cs                 # C# desktop session launcher source
+│   ├── pip-helper.cs               # C# Always-on-Top PiP helper source
+│   ├── pip-helper.exe              # Compiled PiP TopMost helper
+│   ├── open_player.ps1             # PowerShell session summoner script
+│   └── register_associations.ps1   # Windows file association & Explorer integration script
 ├── src/
-│   ├── index.html            # DOM layout: Titlebar, Video Canvas, Drawers, Seekbar, Dialogs
-│   ├── styles.css            # Glassmorphic CSS design system, CSS custom properties, animations
-│   ├── icons.js              # Crisp inline SVG vector iconography
-│   ├── app.js                # Core playback state machine, Web Audio DSP, subtitle engine & event orchestration
-│   └── main/                 # Modular Main Process Services (IoC Architecture)
-│       ├── container.js      # IoC Service Container & WindowManager
-│       ├── downloader.js     # Native stream downloader, sliding-window season queue, JIT sniffer & Dual-Audio muxer
-│       ├── stream-manager.js # FFmpeg live fragmented-MP4 transcoding & streaming process lifecycle
-│       ├── stream-sniffer.js # Isolated headless stream sniffer & subtitle extractor
-│       ├── media-resolver.js # Fast local ffprobe media analyzer, byte-range handler & subtitle extraction
-│       ├── anime-skip-resolver.js # AniList & AniSkip integration, chapter generation & baking
-│       ├── server.js         # Local HTTP REST automation bridge (port 4500) with origin security guards
-│       ├── session.js        # Window bounds, volume, DRC, desktop shortcuts & state persistence
-│       ├── updater.js        # HTTPS auto-update checking, SHA-256 verification, and atomic staging
-│       ├── ipc.js            # Declarative IPC channel registration
-│       └── logger.js         # Scoped structured file & console logging
+│   ├── index.html                  # Frameless player UI, drawers, popovers & settings modal
+│   ├── styles.css                  # Design tokens, 9 accent themes & glassmorphic layout
+│   ├── icons.js                    # Inline SVG iconography
+│   ├── renderer-helpers.js         # Shared renderer formatters & DOM helpers
+│   ├── audio-engine.js             # Web Audio 200% gain, EQ, DRC, peak limiter & visualizer
+│   ├── subtitle-engine.js          # WebVTT/SRT cue parser, binary search & overlay renderer
+│   ├── chapter-engine.js           # Chapter timeline, segment navigation & skip prompt logic
+│   ├── sidebar-library.js          # Left library navigator & pinned folders
+│   ├── sidebar-details.js          # Video/audio/container metadata inspector
+│   ├── drawer-queue.js             # Right queue, bookmarks & watched-state drawer
+│   ├── hotkey-engine.js            # Keyboard shortcuts & hold-to-2x speed handling
+│   ├── app.js                      # Core playback controller & module orchestration
+│   ├── vendor/
+│   │   └── hls.min.js              # Bundled hls.js library for direct HLS playback
+│   └── main/                       # Modular Main Process Services (IoC Container)
+│       ├── container.js            # ServiceContainer & WindowManager
+│       ├── ipc.js                  # Validated IPC channel handlers
+│       ├── media-resolver.js       # FFprobe inspection, subtitle classification & media:/// range handler
+│       ├── stream-resolver.js      # HLS manifest parser, variant detector & URL incrementer
+│       ├── stream-manager.js       # FFmpeg live fragmented-MP4 & hover-thumbnail worker manager
+│       ├── stream-sniffer.js       # Isolated headless stream sniffer router
+│       ├── sniffers/               # Modular site & generic HTML5 stream sniffers
+│       ├── anime-skip-resolver.js  # AniList & AniSkip lookup with in-memory chapter builder
+│       ├── server.js               # Local HTTP REST bridge (127.0.0.1:4500)
+│       ├── session.js              # Persistence, taskbar thumbar & desktop shortcuts
+│       ├── updater.js              # Fail-closed HTTPS updater with mandatory SHA-256 verification
+│       └── logger.js               # Scoped structured logging
 └── tests/
-    └── test-suite.js         # Automated regression test suite (syntax, IoC, security, semver, anime, range)
+    └── test-suite.js               # Automated regression & security test suite
 ```
 
 ---
@@ -206,5 +198,5 @@ This project is licensed under the [MIT License](LICENSE).
 ---
 
 <div align="center">
-  <sub>Engineered with precision for modern media playback. Inspired by Juxtopposed's VLC redesign concept.</sub>
+  <sub>Inspired by Juxtopposed's VLC redesign concept. Focused on fast, modular Windows media playback.</sub>
 </div>

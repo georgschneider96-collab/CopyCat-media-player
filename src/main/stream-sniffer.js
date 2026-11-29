@@ -4,6 +4,7 @@
 
 const {
   isStrmCdnUrl,
+  isPrivateOrLoopbackHost,
   registerStreamHostHeaders,
   getRequiredHeadersForUrl,
   sniffCache,
@@ -74,6 +75,7 @@ module.exports = {
   registerStreamHostHeaders,
   getRequiredHeadersForUrl,
   isStrmCdnUrl,
+  isPrivateOrLoopbackHost,
   getSnifferStrategy,
   SNIFFER_STRATEGIES
 };
