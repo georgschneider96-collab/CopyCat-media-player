@@ -8,11 +8,11 @@ const { createLogger } = require('./logger');
 
 const logger = createLogger('Server');
 
-let appVersion = '1.3.1';
+let appVersion = '1.4.0';
 try {
   const pkgPath = path.join(__dirname, '..', '..', 'package.json');
   if (fs.existsSync(pkgPath)) {
-    appVersion = JSON.parse(fs.readFileSync(pkgPath, 'utf8')).version || '1.3.1';
+    appVersion = JSON.parse(fs.readFileSync(pkgPath, 'utf8')).version || '1.4.0';
   }
 } catch {}
 
@@ -250,8 +250,8 @@ function createDefaultCommandRegistry() {
       return { valid: true };
     },
     execute: async (payload, { window, media }) => {
-      const item = media.buildItem(payload.filePath);
-      const folder = media.scanFolder(item.folderPath);
+      const item = media.buildItemAsync ? await media.buildItemAsync(payload.filePath) : media.buildItem(payload.filePath);
+      const folder = await (media.scanFolderAsync ? media.scanFolderAsync(item.folderPath) : media.scanFolder(item.folderPath));
       payload.resolved = { item, folder };
       forwardToRenderer(window, payload);
       return { filePath: payload.filePath, title: item.title };
@@ -270,7 +270,7 @@ function createDefaultCommandRegistry() {
       return { valid: true };
     },
     execute: async (payload, { window, media }) => {
-      payload.resolvedFolder = media.scanFolder(payload.folderPath);
+      payload.resolvedFolder = await (media.scanFolderAsync ? media.scanFolderAsync(payload.folderPath) : media.scanFolder(payload.folderPath));
       forwardToRenderer(window, payload);
       return { folderPath: payload.folderPath };
     }
@@ -401,6 +401,14 @@ function startAiControlServer(port = 4500, containerOrServices, customRegistry =
   const commandRegistry = customRegistry || createDefaultCommandRegistry();
 
   const server = http.createServer((req, res) => {
+    // Socket Error Boundaries for incoming & outgoing streams
+    req.on('error', (err) => {
+      logger.warn(`Incoming HTTP request socket error (${req.method} ${req.url}):`, err.message);
+    });
+    res.on('error', (err) => {
+      logger.warn(`Outgoing HTTP response socket error (${req.method} ${req.url}):`, err.message);
+    });
+
     try {
       const currentPort = (window && typeof window.getPort === 'function') ? window.getPort() : 4500;
       let urlObj;
@@ -417,7 +425,17 @@ function startAiControlServer(port = 4500, containerOrServices, customRegistry =
     // 0. Anti-DNS Rebinding Host Guard:
     // Ensure the Host header strictly targets local loopback. Rejects external domain rebinding to 127.0.0.1.
     const rawHost = (req.headers.host || '').trim();
-    const hostHeader = rawHost.split(':')[0].toLowerCase();
+    let hostHeader = '';
+    if (rawHost.startsWith('[')) {
+      const closingBracket = rawHost.indexOf(']');
+      if (closingBracket !== -1) {
+        hostHeader = rawHost.slice(1, closingBracket).toLowerCase();
+      } else {
+        hostHeader = rawHost.toLowerCase();
+      }
+    } else {
+      hostHeader = rawHost.split(':')[0].toLowerCase();
+    }
     const allowedLoopbackHosts = ['127.0.0.1', 'localhost', '::1', '[::1]'];
     if (hostHeader && !allowedLoopbackHosts.includes(hostHeader)) {
       logger.warn(`Blocked potential DNS rebinding attack with Host: ${rawHost}`);
@@ -526,15 +544,20 @@ function startAiControlServer(port = 4500, containerOrServices, customRegistry =
     // 6. POST /api/control or /command (Executed via Modular Command Registry)
     if (req.method === 'POST' && (pathname === '/api/control' || pathname === '/command')) {
       let raw = '';
+      let aborted = false;
+
       req.on('data', (chunk) => {
+        if (aborted) return;
         raw += chunk;
         if (raw.length > 1e6) {
+          aborted = true;
           logger.warn('Incoming POST payload exceeded 1MB limit. Destroying connection.');
           req.destroy();
         }
       });
 
       req.on('end', async () => {
+        if (aborted || req.destroyed) return;
         let payload;
         try {
           payload = raw ? JSON.parse(raw) : {};

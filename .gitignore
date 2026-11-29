@@ -6,4 +6,12 @@ Thumbs.db
 bin/ffmpeg.exe
 bin/ffprobe.exe
 CopyCat-media-player-*.exe
+SHA256SUMS.txt
 *.zip
+CopyCat-Gesamtprojekt.txt
+CopyCat-Konversationsprotokoll.txt
+CopyCat-Protokoll.txt
+export_all.bat
+export_conversation.ps1
+export_conversation.py
+export_notebooklm.ps1

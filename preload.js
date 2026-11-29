@@ -41,19 +41,6 @@ const copycatApi = {
   extractEmbeddedSubtitle: (filePath, trackIndex) => ipcRenderer.invoke('media:extractEmbeddedSubtitle', { filePath, trackIndex }),
   stopStream: () => ipcRenderer.invoke('media:stopStream'),
 
-  // Media Editor & File Processing Tools
-  probeMediaMetadata: (filePath) => ipcRenderer.invoke('media-editor:probe', filePath),
-  convertMedia: (opts) => ipcRenderer.invoke('media-editor:convert', opts),
-  cancelMediaJob: (jobId) => ipcRenderer.invoke('media-editor:cancel-job', jobId),
-  searchSubtitles: (queryOpts) => ipcRenderer.invoke('media-editor:search-subtitles', queryOpts),
-  downloadSubtitle: (url, targetPath) => ipcRenderer.invoke('media-editor:download-subtitle', url, targetPath),
-  embedSubtitles: (opts) => ipcRenderer.invoke('media-editor:embed-subtitles', opts),
-  applyMediaMetadata: (opts) => ipcRenderer.invoke('media-editor:apply-metadata', opts),
-  lookupOnlineMetadata: (queryOpts) => ipcRenderer.invoke('media-editor:lookup-metadata', queryOpts),
-  openVideoFileDialog: () => ipcRenderer.invoke('dialog:open-video-file'),
-  openSubtitleFileDialog: () => ipcRenderer.invoke('dialog:open-subtitle-file'),
-  onMediaEditorProgress: (cb) => ipcRenderer.on('media-editor:progress', (_e, data) => cb(data)),
-
   // Filesystem helpers
   getPathForFile: (file) => {
     try {
@@ -68,29 +55,18 @@ const copycatApi = {
   getQuickFolders: () => ipcRenderer.invoke('fs:getQuickFolders'),
   saveSnapshot: (payload) => ipcRenderer.invoke('fs:saveSnapshot', payload),
   revealInExplorer: (filePath) => ipcRenderer.invoke('shell:reveal', filePath),
+  openFolderInExplorer: (folderPath) => ipcRenderer.invoke('shell:openFolder', folderPath),
   openExternal: (url) => ipcRenderer.invoke('shell:openExternal', url),
   hasDesktopShortcut: () => ipcRenderer.invoke('shortcut:hasDesktop'),
   createDesktopShortcut: () => ipcRenderer.invoke('shortcut:createDesktop'),
   setDefaultPlayer: () => ipcRenderer.invoke('app:setDefaultPlayer'),
   installAiIntegration: () => ipcRenderer.invoke('app:installAiIntegration'),
   openDefaultAppsSettings: () => ipcRenderer.invoke('app:openDefaultAppsSettings'),
+  addRecentDocument: (filePath) => ipcRenderer.invoke('app:addRecentDocument', filePath),
 
-  // Native Stream & Downloader
+  // Native Stream Controls
   probeStreamUrl: (url) => ipcRenderer.invoke('stream:probe', url),
-  startDownload: (payload) => ipcRenderer.invoke('download:start', payload),
-  queueSeasonDownload: (payload) => ipcRenderer.invoke('download:queueSeason', payload),
-  haltAllDownloads: () => ipcRenderer.invoke('download:haltAll'),
-  retryDownload: (id) => ipcRenderer.invoke('download:retry', id),
-  incrementEpisodeUrl: (url, step) => ipcRenderer.invoke('download:incrementUrl', { url, step }),
-  cancelDownload: (id) => ipcRenderer.invoke('download:cancel', id),
-  getDownloadQueue: () => ipcRenderer.invoke('download:getQueue'),
-  getDownloadFolder: () => ipcRenderer.invoke('download:getFolder'),
-  setDownloadFolder: (folder) => ipcRenderer.invoke('download:setFolder', folder),
-  chooseDownloadFolder: () => ipcRenderer.invoke('download:chooseFolder'),
-  openDownloadFolder: () => ipcRenderer.invoke('download:openFolder'),
-  onDownloadProgress: (cb) => ipcRenderer.on('download:progress', (_e, data) => cb(data)),
-  onDownloadComplete: (cb) => ipcRenderer.on('download:complete', (_e, data) => cb(data)),
-  onDownloadError: (cb) => ipcRenderer.on('download:error', (_e, data) => cb(data)),
+  incrementEpisodeUrl: (url, step) => ipcRenderer.invoke('stream:incrementUrl', { url, step }),
 
   // Auto-Updater
   checkForUpdates: () => ipcRenderer.invoke('updater:check'),

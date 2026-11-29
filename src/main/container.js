@@ -7,7 +7,7 @@ const mediaResolver = require('./media-resolver');
 const sessionModule = require('./session');
 const updaterModule = require('./updater');
 const { createStreamManager } = require('./stream-manager');
-const { createDownloadManager } = require('./downloader');
+const { createStreamResolver } = require('./stream-resolver');
 
 const logger = createLogger('Container');
 
@@ -324,12 +324,20 @@ function createAppContainer() {
     probeMediaFile: mediaResolver.probeMediaFile,
     resolveAnimeChapters: mediaResolver.resolveAnimeChapters,
     buildItem: mediaResolver.buildMediaItem,
+    buildItemAsync: mediaResolver.buildMediaItemAsync,
     buildMediaItem: mediaResolver.buildMediaItem,
-    scanFolder: mediaResolver.scanMediaFolder,
+    buildMediaItemAsync: mediaResolver.buildMediaItemAsync,
+    scanFolder: mediaResolver.scanMediaFolderAsync,
+    scanFolderAsync: mediaResolver.scanMediaFolderAsync,
+    scanFolderSync: mediaResolver.scanMediaFolder,
+    scanMediaFolder: mediaResolver.scanMediaFolder,
+    scanMediaFolderAsync: mediaResolver.scanMediaFolderAsync,
     findAutoSubtitle: mediaResolver.findAutoSubtitle,
     extractEmbeddedSubtitleVtt: mediaResolver.extractEmbeddedSubtitleVtt,
     detectNeedsStream: mediaResolver.detectNeedsStream,
     parseByteRange: mediaResolver.parseByteRange,
+    validateMediaProtocolUrl: mediaResolver.validateMediaProtocolUrl,
+    handleMediaProtocolRequest: mediaResolver.handleMediaProtocolRequest,
     resolveCliFile: mediaResolver.resolveCliMediaFile,
     MEDIA_EXTENSIONS: mediaResolver.MEDIA_EXTENSIONS,
     SUB_EXTENSIONS: mediaResolver.SUB_EXTENSIONS
@@ -354,9 +362,9 @@ function createAppContainer() {
   };
   container.register('updater', updaterService);
 
-  // 6. Native Downloader Service
-  const downloadManager = createDownloadManager({ windowManager });
-  container.register('downloader', downloadManager);
+  // 6. Stream Resolver Service (Direct streams, manifest parsing, +1 episode increment)
+  const streamResolver = createStreamResolver();
+  container.register('streamResolver', streamResolver);
 
   // 7. Structured Logger Service
   container.register('logger', {
@@ -364,11 +372,7 @@ function createAppContainer() {
     mainLogger: createLogger('Main')
   });
 
-  // 8. Media Editor Service (Converter, Subtitle Embedder, Metadata Editor)
-  const { mediaEditor } = require('./media-editor');
-  container.register('mediaEditor', mediaEditor);
-
-  logger.info('Service Container initialized with services: window, stream, media, session, updater, downloader, logger, mediaEditor');
+  logger.info('Service Container initialized with services: window, stream, media, session, updater, streamResolver, logger');
   return container;
 }
 

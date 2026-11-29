@@ -5,6 +5,7 @@ const path = require('path');
 const fs = require('fs');
 const { spawn } = require('child_process');
 const { pathToFileURL } = require('url');
+const { Readable } = require('stream');
 const { createLogger } = require('./logger');
 
 const logger = createLogger('MediaResolver');
@@ -22,7 +23,7 @@ const AUDIO_EXTENSIONS = new Set([
 ]);
 
 // Supported subtitle file formats
-const SUB_EXTENSIONS = ['.srt', '.vtt'];
+const SUB_EXTENSIONS = ['.srt', '.vtt', '.ass', '.ssa'];
 
 // Known ISO Base Media File Format box / atom types
 const ISO_BMFF_ATOMS = new Set([
@@ -138,18 +139,29 @@ async function detectNeedsStreamAsync(filePath, ext) {
     fh = await fs.promises.open(filePath, 'r');
     const buf = Buffer.alloc(196);
     const { bytesRead } = await fh.read(buf, 0, 196, 0);
-    if (bytesRead < 8) return false;
+    if (bytesRead < 12) return false;
 
-    if (buf[0] === 0x47 && (buf[188] === 0x47 || buf[192] === 0x47)) {
+    // MPEG-TS sync byte 0x47 at offset 0 and offset 188 / 192
+    if (buf[0] === 0x47 && (bytesRead < 189 || buf[188] === 0x47 || buf[192] === 0x47)) {
       logger.info(`Detected MPEG-TS stream disguised as "${path.extname(filePath)}" via byte sniffer`);
       return true;
     }
 
-    const boxType = buf.toString('ascii', 4, 8);
-    if (ISO_BMFF_ATOMS.has(boxType)) {
-      return false;
+    // AVI ('RIFF'), FLV ('FLV')
+    const head3 = buf.subarray(0, 3).toString('ascii');
+    const head4 = buf.subarray(0, 4).toString('ascii');
+    if (head4 === 'RIFF' || head3 === 'FLV') {
+      return true;
     }
-    return true;
+
+    // Verify ISO Base Media File Format atom for .mp4 / .m4v / .mov / .3gp
+    if (['.mp4', '.m4v', '.mov', '.3gp'].includes(ext)) {
+      const atom = buf.subarray(4, 8).toString('ascii');
+      if (!ISO_BMFF_ATOMS.has(atom)) {
+        return true;
+      }
+    }
+    return false;
   } catch (err) {
     logger.debug(`detectNeedsStreamAsync error on "${filePath}":`, err.message);
     return false;
@@ -216,6 +228,82 @@ function detectNeedsStream(filePath, ext) {
 }
 
 /**
+ * Extract embedded show, season, episode, studio, genre, and synopsis tags
+ * Only returns an object if these tags are actually embedded in the media file.
+ */
+function extractEmbeddedShowInfo(formatTags = {}, streamTags = {}) {
+  const t = { ...streamTags, ...formatTags };
+  if (!t || typeof t !== 'object') return null;
+
+  const getTag = (...keys) => {
+    for (const k of keys) {
+      if (t[k] !== undefined && String(t[k]).trim()) return String(t[k]).trim();
+      const lower = k.toLowerCase();
+      for (const [tk, tv] of Object.entries(t)) {
+        if (tk.toLowerCase() === lower && tv !== undefined && String(tv).trim()) {
+          return String(tv).trim();
+        }
+      }
+    }
+    return '';
+  };
+
+  const series = getTag('show', 'series', 'tvshow', 'tv_show', 'album', 'album_artist');
+  const season = getTag('season_number', 'season', 'disc', 'part_number');
+  const episode = getTag('episode_sort', 'episode_id', 'tvepisode', 'tv_episode', 'episode', 'track');
+  const rawTitle = getTag('title');
+  const mediaType = getTag('media_type', 'mediatype', 'content_type');
+
+  let episodeTitle = getTag('episode_name', 'episode_title');
+  if (!episodeTitle) {
+    if (rawTitle && series && rawTitle.toLowerCase() !== series.toLowerCase()) {
+      episodeTitle = rawTitle;
+    }
+  }
+
+  let year = getTag('year', 'date', 'release_date', 'original_date');
+  if (year && year.includes('-')) {
+    const yMatch = year.match(/\b(19\d\d|20\d\d)\b/);
+    if (yMatch) year = yMatch[1];
+  }
+
+  const studio = getTag('studio', 'network', 'publisher', 'organization', 'copyright', 'artist', 'author');
+  const genre = getTag('genre');
+  const synopsis = getTag('synopsis', 'description', 'comment', 'summary', 'long_description');
+
+  const hasEmbedded = Boolean(
+    series || season || episode || episodeTitle || studio || genre || synopsis || (rawTitle && (year || genre || synopsis))
+  );
+
+  if (!hasEmbedded) {
+    return null;
+  }
+
+  // Determine if file is a series episode vs a standalone movie
+  const isSeries = Boolean(
+    season || episode || getTag('episode_name', 'episode_title', 'tvepisode', 'tv_episode', 'tvshow', 'tv_show')
+    || (series && rawTitle && rawTitle.toLowerCase() !== series.toLowerCase())
+  );
+  const isMovie = !isSeries || mediaType.toLowerCase() === 'movie';
+
+  const movieTitle = isMovie ? (rawTitle || series || '') : '';
+
+  return {
+    hasEmbeddedShowTags: true,
+    isMovie,
+    movieTitle,
+    series: isMovie ? '' : series,
+    season: isMovie ? '' : season,
+    episode: isMovie ? '' : episode,
+    episodeTitle: isMovie ? '' : episodeTitle,
+    year,
+    studio,
+    genre,
+    synopsis
+  };
+}
+
+/**
  * Heuristic subtitle language detector from WebVTT/SRT text samples
  * Supports Asian/Middle Eastern scripts and common Latin-script languages
  */
@@ -234,28 +322,188 @@ function detectSubtitleLanguage(text) {
   if (/[\u0600-\u06ff]/.test(clean)) return { name: 'Arabic', lang: 'ara' };
   if (/[\u4e00-\u9fa5]/.test(clean)) return { name: 'Chinese', lang: 'chi' };
 
+  const huMatches = (clean.match(/\b(hogy|nem|egy|van|volt|lesz|mert|csak|még|már|vagy|mint|kell|tudom|lehet|ebben|abban|akkor|most|mindig|nagyon|után|senki|semmi|köszönöm|szépen|itt|ott|igen|miért|mikor|hogyan|velük|velem|nekem|neked|jó|rossz)\b/gi) || []).length;
   const idMatches = (clean.match(/\b(yang|dan|di|ini|itu|tidak|ada|dari|untuk|kamu|aku|dia|kita|mereka|bisa|sudah|dengan|akan|apa|pada|saya|kau|kami|jangan|bukan)\b/gi) || []).length;
   const deMatches = (clean.match(/\b(und|der|die|das|ich|nicht|sie|ein|eine|ist|wir|haben|mit|dem|den|aber|wie|dass|sich|oder|wenn)\b/gi) || []).length;
   const esMatches = (clean.match(/\b(que|de|no|el|la|es|un|una|los|las|por|con|para|yo|pero|está|como|más|este|esta)\b/gi) || []).length;
   const frMatches = (clean.match(/\b(que|de|ne|pas|le|la|les|un|une|est|et|des|en|du|pour|avec|dans|mais|elle|nous)\b/gi) || []).length;
   const itMatches = (clean.match(/\b(che|di|non|il|la|un|una|per|con|sono|ma|questo|questa|come|cosa|tutto|anche)\b/gi) || []).length;
-  const ptMatches = (clean.match(/\b(que|de|não|o|a|os|as|um|uma|com|para|por|em|este|esta|você|isso|mas)\b/gi) || []).length;
+  const ptMatches = (clean.match(/\b(que|não|os|as|um|uma|com|para|por|em|este|esta|você|isso|mas|então|muito)\b/gi) || []).length;
+  const plMatches = (clean.match(/\b(nie|to|że|się|na|jest|jak|co|tak|ale|tylko|czy|już|mnie|bardzo|kiedy)\b/gi) || []).length;
+  const trMatches = (clean.match(/\b(bir|ve|bu|için|değil|ama|çok|ne|var|ben|sen|gibi|daha|bana|sana|olan)\b/gi) || []).length;
+  const nlMatches = (clean.match(/\b(het|een|van|dat|niet|ik|je|en|op|voor|met|zijn|maar|wat|als|naar|heb)\b/gi) || []).length;
   const enMatches = (clean.match(/\b(the|and|you|that|was|for|are|with|his|they|this|have|from|one|had|not|but|what|all|were|when|your|can|there|out|about)\b/gi) || []).length;
 
   const scores = [
+    { name: 'Hungarian', lang: 'hun', score: huMatches },
     { name: 'English', lang: 'eng', score: enMatches },
     { name: 'Indonesian', lang: 'ind', score: idMatches },
     { name: 'German', lang: 'ger', score: deMatches },
     { name: 'Spanish', lang: 'spa', score: esMatches },
     { name: 'French', lang: 'fra', score: frMatches },
     { name: 'Italian', lang: 'ita', score: itMatches },
-    { name: 'Portuguese', lang: 'por', score: ptMatches }
+    { name: 'Portuguese', lang: 'por', score: ptMatches },
+    { name: 'Polish', lang: 'pol', score: plMatches },
+    { name: 'Turkish', lang: 'tur', score: trMatches },
+    { name: 'Dutch', lang: 'nld', score: nlMatches }
   ].sort((a, b) => b.score - a.score);
 
   if (scores[0] && scores[0].score >= 2) {
     return { name: scores[0].name, lang: scores[0].lang };
   }
   return null;
+}
+
+const terminatedPidsGlobal = new Set();
+
+/**
+ * Safely kill process and process tree on Windows/Unix with graceful fallback
+ */
+function terminateProcessTree(proc) {
+  if (!proc) return;
+  try {
+    if (proc._terminated) return;
+    proc._terminated = true;
+
+    const pid = proc.pid;
+    if (pid && terminatedPidsGlobal.has(pid)) return;
+    if (pid) {
+      terminatedPidsGlobal.add(pid);
+      if (terminatedPidsGlobal.size > 200) {
+        const firstKey = terminatedPidsGlobal.values().next().value;
+        terminatedPidsGlobal.delete(firstKey);
+      }
+    }
+
+    if (proc.killed || (proc.exitCode !== null && proc.exitCode !== undefined)) {
+      return;
+    }
+
+    try { proc.kill('SIGKILL'); } catch {}
+
+    if (process.platform === 'win32' && pid && typeof pid === 'number') {
+      let hasExited = Boolean(proc.killed || proc.exitCode !== null);
+      const onExit = () => { hasExited = true; };
+      if (typeof proc.once === 'function') {
+        proc.once('exit', onExit);
+        proc.once('close', onExit);
+      }
+
+      const taskTimer = setTimeout(() => {
+        if (hasExited || proc.exitCode !== null) return;
+        try {
+          process.kill(pid, 0);
+          const killer = spawn('taskkill', ['/pid', String(pid), '/T', '/F'], { windowsHide: true });
+          killer.on('error', () => {});
+          killer.unref();
+        } catch {}
+      }, 120);
+      if (typeof taskTimer.unref === 'function') taskTimer.unref();
+    }
+  } catch {}
+}
+
+const TECHNICAL_SUB_HANDLER_REGEX = /^(SubtitleHandler|Timed Text Media Handler|GPAC Streaming Text Handler|MPEG-4 Timed Text|Text|Subtitles|handler|und)$/i;
+const FORCED_SUB_REGEX = /\b(inserts?|forced)\b|signs\s*(?:&|and)\s*songs|\bsigns\b/i;
+
+function resolveSubtitleLanguageName(lang) {
+  if (!lang) return '';
+  if (/jpn|ja/i.test(lang)) return 'Japanese';
+  if (/eng|en/i.test(lang)) return 'English';
+  if (/hun|hu/i.test(lang)) return 'Hungarian';
+  if (/ger|deu|de/i.test(lang)) return 'German';
+  if (/spa|es/i.test(lang)) return 'Spanish';
+  if (/fre|fra|fr/i.test(lang)) return 'French';
+  if (/ita|it/i.test(lang)) return 'Italian';
+  if (/rus|ru/i.test(lang)) return 'Russian';
+  if (/chi|zho|zht|zh/i.test(lang)) return 'Chinese';
+  if (/kor|ko/i.test(lang)) return 'Korean';
+  if (/ind|in|id/i.test(lang)) return 'Indonesian';
+  if (/tha|th/i.test(lang)) return 'Thai';
+  if (/ara|ar/i.test(lang)) return 'Arabic';
+  if (/por|pob|pt/i.test(lang)) return 'Portuguese';
+  if (/vie|vi/i.test(lang)) return 'Vietnamese';
+  if (/pol|pl/i.test(lang)) return 'Polish';
+  if (/tur|tr/i.test(lang)) return 'Turkish';
+  if (/hin|hi/i.test(lang)) return 'Hindi';
+  if (/nld|dut|nl/i.test(lang)) return 'Dutch';
+  if (/cze|ces|cs/i.test(lang)) return 'Czech';
+  if (/rum|ron|ro/i.test(lang)) return 'Romanian';
+  if (/ell|gre|el/i.test(lang)) return 'Greek';
+  if (/swe|sv/i.test(lang)) return 'Swedish';
+  if (/ukr|uk/i.test(lang)) return 'Ukrainian';
+  return '';
+}
+
+/**
+ * Classify and normalize an ffprobe subtitle stream entry (matching FetchCat naming).
+ * In FFmpeg MP4 (mov_text / tx3g) files, forced tracks ALWAYS carry both disposition.forced = 1
+ * AND disposition.default = 1; disposition.default must never override disposition.forced.
+ */
+function classifySubtitleStream(s, idx = 0) {
+  const rawTitle = String((s?.tags && (s.tags.title || s.tags.TITLE || s.tags.Title)) || '').trim();
+  const rawHandler = String((s?.tags && (s.tags.handler_name || s.tags.HANDLER_NAME)) || '').trim();
+  const cleanTitle = TECHNICAL_SUB_HANDLER_REGEX.test(rawTitle) ? '' : rawTitle;
+  const cleanHandler = TECHNICAL_SUB_HANDLER_REGEX.test(rawHandler) ? '' : rawHandler;
+
+  let name = cleanTitle || cleanHandler || '';
+  let lang = String((s?.tags && (s.tags.language || s.tags.LANGUAGE)) || '').trim();
+  if (lang.toLowerCase() === 'und') lang = '';
+
+  // Infer ISO language code from clean name if missing
+  if (!lang && name) {
+    if (/japanese|ja-jp|\bjpn\b/i.test(name)) lang = 'jpn';
+    else if (/english|en-us|\beng\b/i.test(name)) lang = 'eng';
+    else if (/hungarian|magyar|\bhun\b/i.test(name)) lang = 'hun';
+    else if (/german|deutsch|\bger\b|\bdeu\b/i.test(name)) lang = 'deu';
+    else if (/spanish|español|\bspa\b/i.test(name)) lang = 'spa';
+    else if (/french|français|\bfre\b|\bfra\b/i.test(name)) lang = 'fra';
+    else if (/italian|italiano|\bita\b/i.test(name)) lang = 'ita';
+    else if (/russian|\brus\b/i.test(name)) lang = 'rus';
+    else if (/chinese|\bzho\b|\bchi\b/i.test(name)) lang = 'chi';
+    else if (/korean|\bkor\b/i.test(name)) lang = 'kor';
+    else if (/indonesian|\bind\b/i.test(name)) lang = 'ind';
+    else if (/thai|\btha\b/i.test(name)) lang = 'tha';
+    else if (/arabic|\bara\b/i.test(name)) lang = 'ara';
+    else if (/portuguese|\bpor\b/i.test(name)) lang = 'por';
+    else if (/vietnamese|\bvie\b/i.test(name)) lang = 'vie';
+    else if (/polish|\bpol\b/i.test(name)) lang = 'pol';
+    else if (/turkish|\btur\b/i.test(name)) lang = 'tur';
+  }
+
+  // Never append or preserve "(Original)" on subtitle labels
+  name = name.replace(/\s*\(\s*original\s*\)\s*/gi, ' ').replace(/\s{2,}/g, ' ').trim();
+
+  if (!name) {
+    const langDisplay = resolveSubtitleLanguageName(lang);
+    name = langDisplay || `Subtitle Track ${idx + 1}${lang ? ` [${lang.toUpperCase()}]` : ''}`;
+  }
+
+  const isForced = Boolean(
+    Number(s?.disposition?.forced) === 1 ||
+    FORCED_SUB_REGEX.test(name) ||
+    FORCED_SUB_REGEX.test(rawTitle) ||
+    FORCED_SUB_REGEX.test(rawHandler)
+  );
+
+  // Normalize FetchCat-style label for Inserts / Forced tracks
+  if (isForced) {
+    if (/\(\s*forced\s*\)|\[\s*forced\s*\]/i.test(name)) {
+      name = name.replace(/\(\s*forced\s*\)|\[\s*forced\s*\]/gi, '(Inserts)').trim();
+    } else if (!/\(\s*inserts?\s*\)|\[\s*inserts?\s*\]|signs/i.test(name)) {
+      name = `${name} (Inserts)`;
+    }
+  }
+
+  return {
+    index: idx,
+    streamIndex: s?.index,
+    codec: s?.codec_name,
+    codecLongName: s?.codec_long_name || '',
+    name,
+    lang,
+    isForced
+  };
 }
 
 /**
@@ -271,29 +519,48 @@ function probeMediaFile(filePath) {
     }
 
     fs.promises.access(filePath, fs.constants.F_OK).then(() => {
+      let finished = false;
+      let proc = null;
 
-    const args = [
-      '-v', 'error',
-      '-show_entries', 'format=format_name,duration',
-      '-show_entries', 'stream=index,codec_type,codec_name,width,height,tags',
-      '-show_chapters',
-      '-of', 'json',
-      filePath
-    ];
+      const timer = setTimeout(() => {
+        if (!finished) {
+          finished = true;
+          terminateProcessTree(proc);
+          logger.warn(`ffprobe probe timed out after 8000ms for "${filePath}"`);
+          resolve({ ok: false, duration: 0, videoCodec: null, audioCodec: null, chapters: [] });
+        }
+      }, 8000);
+      if (typeof timer.unref === 'function') {
+        timer.unref();
+      }
 
-    const proc = spawn(FFPROBE_PATH, args, { windowsHide: true });
-    let out = '';
+      const args = [
+        '-v', 'error',
+        '-show_entries', 'format=format_name,format_long_name,duration,size,bit_rate:format_tags:stream=index,codec_type,codec_name,codec_long_name,profile,width,height,r_frame_rate,avg_frame_rate,pix_fmt,sample_rate,channels,channel_layout,bit_rate:stream_tags:stream_disposition',
+        '-show_chapters',
+        '-of', 'json',
+        filePath
+      ];
 
-    proc.stdout.on('data', (chunk) => {
-      out += chunk.toString();
-    });
+      proc = spawn(FFPROBE_PATH, args, { windowsHide: true });
+      let out = '';
 
-    proc.on('error', (err) => {
-      logger.warn(`ffprobe execution error for "${filePath}":`, err.message);
-      resolve({ ok: false, duration: 0, videoCodec: null, audioCodec: null, chapters: [] });
-    });
+      proc.stdout.on('data', (chunk) => {
+        out += chunk.toString();
+      });
 
-    proc.on('close', async () => {
+      proc.on('error', (err) => {
+        if (finished) return;
+        finished = true;
+        clearTimeout(timer);
+        logger.warn(`ffprobe execution error for "${filePath}":`, err.message);
+        resolve({ ok: false, duration: 0, videoCodec: null, audioCodec: null, chapters: [] });
+      });
+
+      proc.on('close', async () => {
+        if (finished) return;
+        finished = true;
+        clearTimeout(timer);
       try {
         const parsed = JSON.parse(out || '{}');
         const streams = parsed.streams || [];
@@ -308,17 +575,70 @@ function probeMediaFile(filePath) {
         const audioTracks = aStreams.map((s, idx) => {
           let name = (s.tags && (s.tags.title || s.tags.TITLE || s.tags.handler_name)) || '';
           let lang = (s.tags && (s.tags.language || s.tags.LANGUAGE)) || '';
-          if (!name || name === 'SoundHandler' || /^Audio Track/i.test(name) || /^Default/i.test(name)) {
+          if (lang === 'und') lang = '';
+
+          // Infer language code from name / handler if missing or undefined
+          if (!lang && name) {
+            if (/japanese|ja-jp|jpn/i.test(name)) lang = 'ja';
+            else if (/english|en-us|eng/i.test(name)) lang = 'en';
+            else if (/hungarian|magyar|hun/i.test(name)) lang = 'hu';
+            else if (/german|deutsch|ger|deu|de/i.test(name)) lang = 'de';
+            else if (/spanish|español|spa|es/i.test(name)) lang = 'es';
+            else if (/french|français|fre|fra|fr/i.test(name)) lang = 'fr';
+            else if (/italian|italiano|ita|it/i.test(name)) lang = 'it';
+            else if (/russian|rus|ru/i.test(name)) lang = 'ru';
+            else if (/portuguese|por|pt/i.test(name)) lang = 'pt';
+            else if (/polish|pol|pl/i.test(name)) lang = 'pl';
+            else if (/turkish|tur|tr/i.test(name)) lang = 'tr';
+            else if (/chinese|zho|chi|zh/i.test(name)) lang = 'zh';
+            else if (/korean|kor|ko/i.test(name)) lang = 'ko';
+          }
+
+          if (!name || name === 'SoundHandler' || /^Audio Track/i.test(name) || /^Default/i.test(name) || /^(Japanese|English|Hungarian|German|Spanish|French|Italian|Russian|Portuguese|Polish|Turkish)$/i.test(name.trim())) {
             if (/jpn|ja/i.test(lang)) {
               name = 'Japanese (Original)';
+              if (!lang) lang = 'ja';
             } else if (/eng|en/i.test(lang)) {
-              name = 'English (Dub)';
+              name = isAnime ? 'English (Dub)' : (isDub ? 'English (Dub)' : 'English');
+              if (!lang) lang = 'en';
+            } else if (/hun|hu/i.test(lang)) {
+              name = 'Hungarian';
+              if (!lang) lang = 'hu';
+            } else if (/ger|deu|de/i.test(lang)) {
+              name = 'German';
+              if (!lang) lang = 'de';
+            } else if (/spa|es/i.test(lang)) {
+              name = 'Spanish';
+              if (!lang) lang = 'es';
+            } else if (/fre|fra|fr/i.test(lang)) {
+              name = 'French';
+              if (!lang) lang = 'fr';
+            } else if (/ita|it/i.test(lang)) {
+              name = 'Italian';
+              if (!lang) lang = 'it';
+            } else if (/por|pob|pt/i.test(lang)) {
+              name = 'Portuguese';
+              if (!lang) lang = 'pt';
+            } else if (/rus|ru/i.test(lang)) {
+              name = 'Russian';
+              if (!lang) lang = 'ru';
+            } else if (/pol|pl/i.test(lang)) {
+              name = 'Polish';
+              if (!lang) lang = 'pl';
+            } else if (/tur|tr/i.test(lang)) {
+              name = 'Turkish';
+              if (!lang) lang = 'tr';
             } else if (isAnime && aStreams.length === 2) {
               name = idx === 0 ? (isDub ? 'English (Dub)' : 'Japanese (Original)') : (isDub ? 'Japanese (Original)' : 'English (Dub)');
               if (!lang) lang = idx === 0 ? (isDub ? 'en' : 'ja') : (isDub ? 'ja' : 'en');
             } else if (isAnime && aStreams.length === 1) {
-              name = isDub ? 'English (Dub)' : 'Japanese (Original)';
-              if (!lang) lang = isDub ? 'en' : 'ja';
+              if (/eng|en/i.test(lang) || /english/i.test(name)) {
+                name = 'English (Dub)';
+                if (!lang) lang = 'en';
+              } else {
+                name = isDub ? 'English (Dub)' : 'Japanese (Original)';
+                if (!lang) lang = isDub ? 'en' : 'ja';
+              }
             } else {
               name = `Audio Track ${idx + 1}${lang ? ` [${lang.toUpperCase()}]` : ''}`;
             }
@@ -327,6 +647,12 @@ function probeMediaFile(filePath) {
             index: idx,
             streamIndex: s.index,
             codec: s.codec_name,
+            codecLongName: s.codec_long_name || '',
+            profile: s.profile || '',
+            sampleRate: s.sample_rate ? Number(s.sample_rate) : null,
+            channels: s.channels ? Number(s.channels) : null,
+            channelLayout: s.channel_layout || '',
+            bitRate: s.bit_rate ? Number(s.bit_rate) : null,
             name,
             lang
           };
@@ -341,34 +667,7 @@ function probeMediaFile(filePath) {
         })).filter((c) => c.end > c.start);
 
         const subStreams = streams.filter((s) => s.codec_type === 'subtitle');
-        const subtitleTracks = subStreams.map((s, idx) => {
-          let name = (s.tags && (s.tags.title || s.tags.TITLE || s.tags.handler_name)) || '';
-          const lang = (s.tags && (s.tags.language || s.tags.LANGUAGE)) || '';
-          if (!name || /^(SubtitleHandler|Timed Text Media Handler|Text|Subtitles|handler)$/i.test(name.trim())) {
-            if (/jpn|ja/i.test(lang)) name = 'Japanese';
-            else if (/eng|en/i.test(lang)) name = 'English';
-            else if (/ger|deu|de/i.test(lang)) name = 'German';
-            else if (/spa|es/i.test(lang)) name = 'Spanish';
-            else if (/fre|fra|fr/i.test(lang)) name = 'French';
-            else if (/ita|it/i.test(lang)) name = 'Italian';
-            else if (/rus|ru/i.test(lang)) name = 'Russian';
-            else if (/chi|zho|zh/i.test(lang)) name = 'Chinese';
-            else if (/kor|ko/i.test(lang)) name = 'Korean';
-            else if (/ind|in|id/i.test(lang)) name = 'Indonesian';
-            else if (/tha|th/i.test(lang)) name = 'Thai';
-            else if (/ara|ar/i.test(lang)) name = 'Arabic';
-            else if (/por|pt/i.test(lang)) name = 'Portuguese';
-            else if (/vie|vi/i.test(lang)) name = 'Vietnamese';
-            else name = `Subtitle Track ${idx + 1}${lang ? ` [${lang}]` : ''}`;
-          }
-          return {
-            index: idx,
-            streamIndex: s.index,
-            codec: s.codec_name,
-            name,
-            lang
-          };
-        });
+        const subtitleTracks = subStreams.map((s, idx) => classifySubtitleStream(s, idx));
 
         // If any subtitle track still has a generic name and unknown language, sample it to detect language
         for (const st of subtitleTracks) {
@@ -378,19 +677,36 @@ function probeMediaFile(filePath) {
               if (sample && sample.ok && sample.content) {
                 const detected = detectSubtitleLanguage(sample.content);
                 if (detected) {
-                  st.name = detected.name;
+                  st.name = st.isForced && !/\(\s*inserts?\s*\)|signs/i.test(detected.name)
+                    ? `${detected.name} (Inserts)`
+                    : detected.name;
                   st.lang = detected.lang;
+                  if (!st.isForced && FORCED_SUB_REGEX.test(detected.name)) {
+                    st.isForced = true;
+                  }
                 }
               }
             } catch {}
           }
         }
 
+        const embeddedShowInfo = extractEmbeddedShowInfo(parsed.format?.tags || {}, vStream?.tags || {});
+
         resolve({
           ok: true,
           formatName: parsed.format?.format_name || '',
+          formatLongName: parsed.format?.format_long_name || '',
+          size: Number(parsed.format?.size) || 0,
+          bitRate: Number(parsed.format?.bit_rate) || 0,
+          tags: parsed.format?.tags || {},
+          embeddedShowInfo,
           duration,
           videoCodec: vStream?.codec_name || null,
+          videoCodecLongName: vStream?.codec_long_name || null,
+          videoProfile: vStream?.profile || null,
+          videoPixFmt: vStream?.pix_fmt || null,
+          videoFps: vStream?.r_frame_rate || vStream?.avg_frame_rate || null,
+          videoBitRate: Number(vStream?.bit_rate) || 0,
           audioCodec: aStream?.codec_name || null,
           width: vStream?.width || 0,
           height: vStream?.height || 0,
@@ -470,6 +786,219 @@ function toMediaUrl(filePath) {
 }
 
 /**
+ * Check if a path points to or traverses into a sensitive system directory or credential store
+ * @param {string} targetPath
+ * @returns {boolean}
+ */
+function isSensitivePath(targetPath) {
+  if (!targetPath || typeof targetPath !== 'string') return true;
+  const resolved = path.resolve(targetPath);
+  const normalized = path.normalize(resolved).toLowerCase();
+
+  // 1. Windows directory and System directories (C:\Windows, System32, SysWOW64, WinSxS)
+  const winDir = (process.env.WINDIR || process.env.SystemRoot || 'C:\\Windows').toLowerCase();
+  if (normalized === winDir || normalized.startsWith(winDir + path.sep)) {
+    return true;
+  }
+
+  // 2. Sensitive credential stores, SSH keys, cloud tokens in User Profile and AppData
+  const userProfile = (process.env.USERPROFILE || '').toLowerCase();
+  const appData = (process.env.APPDATA || '').toLowerCase();
+  const localAppData = (process.env.LOCALAPPDATA || '').toLowerCase();
+
+  const sensitiveDirs = [
+    userProfile ? path.join(userProfile, '.ssh').toLowerCase() : '',
+    userProfile ? path.join(userProfile, '.aws').toLowerCase() : '',
+    userProfile ? path.join(userProfile, '.gnupg').toLowerCase() : '',
+    userProfile ? path.join(userProfile, '.azure').toLowerCase() : '',
+    userProfile ? path.join(userProfile, '.docker').toLowerCase() : '',
+    appData ? path.join(appData, 'microsoft', 'credentials').toLowerCase() : '',
+    appData ? path.join(appData, 'microsoft', 'vault').toLowerCase() : '',
+    appData ? path.join(appData, 'microsoft', 'protect').toLowerCase() : '',
+    localAppData ? path.join(localAppData, 'microsoft', 'credentials').toLowerCase() : '',
+    localAppData ? path.join(localAppData, 'microsoft', 'vault').toLowerCase() : '',
+    localAppData ? path.join(localAppData, 'google', 'chrome', 'user data').toLowerCase() : '',
+    appData ? path.join(appData, 'mozilla', 'firefox', 'profiles').toLowerCase() : ''
+  ].filter(Boolean);
+
+  for (const sDir of sensitiveDirs) {
+    if (normalized === sDir || normalized.startsWith(sDir + path.sep)) {
+      return true;
+    }
+  }
+
+  // 3. Pattern-based catch for sensitive directories regardless of specific user profile drive or username
+  if (
+    /[\\/]\.ssh([\\/]|$)/i.test(normalized) ||
+    /[\\/]\.aws([\\/]|$)/i.test(normalized) ||
+    /[\\/]\.gnupg([\\/]|$)/i.test(normalized) ||
+    /[\\/]\.azure([\\/]|$)/i.test(normalized) ||
+    /[\\/]microsoft[\\/](credentials|vault|protect)([\\/]|$)/i.test(normalized) ||
+    /[\\/]windows[\\/]/i.test(normalized) ||
+    /^[a-z]:[\\/]windows$/i.test(normalized)
+  ) {
+    return true;
+  }
+
+  // 4. NTFS Alternate Data Streams (e.g. C:\Videos\movie.mp4:hidden.exe)
+  const withoutDrive = resolved.replace(/^[a-zA-Z]:/, '');
+  if (withoutDrive.includes(':')) {
+    return true;
+  }
+
+  // 5. Windows Reserved Device Names (CON, PRN, AUX, NUL, COM1-9, LPT1-9)
+  const baseName = path.basename(normalized);
+  if (/^(con|prn|aux|nul|com[1-9]|lpt[1-9])(\..*)?$/i.test(baseName)) {
+    return true;
+  }
+
+  return false;
+}
+
+/**
+ * Validates and decodes media:// URL or filesystem path.
+ * Enforces extension allowlist (MEDIA_EXTENSIONS, SUB_EXTENSIONS) and blocks sensitive paths.
+ * @param {string} urlOrPath
+ * @returns {{ allowed: boolean, status: number, reason?: string, filePath?: string }}
+ */
+function validateMediaProtocolUrl(urlOrPath) {
+  if (!urlOrPath || typeof urlOrPath !== 'string') {
+    return { allowed: false, status: 400, reason: 'Invalid or empty URL/path' };
+  }
+
+  let rawPath = urlOrPath;
+  if (/^media:\/\//i.test(urlOrPath)) {
+    try {
+      const parsed = new URL(urlOrPath);
+      if (process.platform === 'win32' && /^[a-zA-Z]$/.test(parsed.host)) {
+        rawPath = parsed.host.toUpperCase() + ':' + decodeURIComponent(parsed.pathname);
+      } else {
+        let p = decodeURIComponent(parsed.pathname);
+        if (process.platform === 'win32' && /^\/[a-zA-Z]:/.test(p)) {
+          p = p.slice(1);
+        }
+        rawPath = p;
+      }
+    } catch {
+      return { allowed: false, status: 400, reason: 'Malformed media:// URL' };
+    }
+  }
+
+  // Reject null bytes and newline control characters
+  if (/[\0\r\n]/.test(rawPath)) {
+    return { allowed: false, status: 403, reason: 'Control characters in path forbidden' };
+  }
+
+  const resolved = path.resolve(rawPath);
+  const ext = path.extname(resolved).toLowerCase();
+
+  // 1. Validate file extension against allowed media and subtitle formats
+  const isAllowedExt = MEDIA_EXTENSIONS.has(ext) || SUB_EXTENSIONS.includes(ext);
+  if (!isAllowedExt) {
+    return {
+      allowed: false,
+      status: 403,
+      reason: `Forbidden file type (${ext || 'no extension'}). Only media and subtitle files are allowed.`
+    };
+  }
+
+  // 2. Validate path against sensitive directories and traversal
+  if (isSensitivePath(resolved)) {
+    return {
+      allowed: false,
+      status: 403,
+      reason: 'Access to sensitive system or credential directory forbidden.'
+    };
+  }
+
+  return { allowed: true, status: 200, filePath: resolved };
+}
+
+/**
+ * Handle incoming Electron protocol request for the media:// custom scheme
+ * @param {Object|string} request Electron Request or string URL
+ * @param {Object} deps Dependency overrides for testing/DI
+ * @returns {Promise<Response>}
+ */
+async function handleMediaProtocolRequest(request, deps = {}) {
+  const _fs = deps.fs || fs;
+  const _Readable = deps.Readable || Readable;
+  const _logger = deps.logger || logger;
+  const _validate = deps.validateMediaProtocolUrl || validateMediaProtocolUrl;
+  const _parseByteRange = deps.parseByteRange || parseByteRange;
+
+  try {
+    const url = typeof request === 'string' ? request : (request?.url || '');
+    const validation = _validate(url);
+    if (!validation.allowed) {
+      if (_logger && _logger.warn) {
+        _logger.warn(`Blocked media protocol request: ${url} - ${validation.reason}`);
+      }
+      return new Response(validation.reason, { status: validation.status || 403 });
+    }
+    const filePath = validation.filePath;
+
+    let stat;
+    try {
+      stat = await _fs.promises.stat(filePath);
+    } catch {
+      return new Response('Media file not found', { status: 404 });
+    }
+    if (!stat.isFile()) {
+      return new Response('Target is not a regular file', { status: 400 });
+    }
+
+    const rangeHeader = request?.headers?.get ? request.headers.get('range') : (request?.headers?.range || null);
+    const { isRange, start, end, chunkSize, total } = _parseByteRange(rangeHeader, stat.size);
+
+    const ext = path.extname(filePath).toLowerCase();
+    const mime = (ext === '.mp4' || ext === '.m4v') ? 'video/mp4' :
+                 (ext === '.webm') ? 'video/webm' :
+                 (ext === '.mkv') ? 'video/x-matroska' :
+                 (ext === '.mov') ? 'video/quicktime' :
+                 (ext === '.avi') ? 'video/x-msvideo' :
+                 (ext === '.ts' || ext === '.m2ts') ? 'video/mp2t' :
+                 (ext === '.mp3') ? 'audio/mpeg' :
+                 (ext === '.wav') ? 'audio/wav' :
+                 (ext === '.flac') ? 'audio/flac' :
+                 (ext === '.ogg' || ext === '.ogv') ? 'audio/ogg' :
+                 (ext === '.aac') ? 'audio/aac' :
+                 (ext === '.opus') ? 'audio/opus' :
+                 (ext === '.vtt') ? 'text/vtt; charset=utf-8' :
+                 (ext === '.srt') ? 'text/plain; charset=utf-8' : 'application/octet-stream';
+
+    const stream = _fs.createReadStream(filePath, { start, end, highWaterMark: 2 * 1024 * 1024 });
+    const webStream = _Readable && _Readable.toWeb ? _Readable.toWeb(stream) : stream;
+
+    if (isRange) {
+      return new Response(webStream, {
+        status: 206,
+        headers: {
+          'Content-Type': mime,
+          'Accept-Ranges': 'bytes',
+          'Content-Range': `bytes ${start}-${end}/${total}`,
+          'Content-Length': String(chunkSize)
+        }
+      });
+    }
+
+    return new Response(webStream, {
+      status: 200,
+      headers: {
+        'Content-Type': mime,
+        'Accept-Ranges': 'bytes',
+        'Content-Length': String(total)
+      }
+    });
+  } catch (err) {
+    if (_logger && _logger.warn) {
+      _logger.warn('Media protocol error:', err.message);
+    }
+    return new Response('Media protocol error', { status: 500 });
+  }
+}
+
+/**
  * Construct fully resolved media item descriptor
  * @param {string} filePath
  * @param {Array|null} directoryEntries
@@ -482,6 +1011,35 @@ function buildMediaItem(filePath, directoryEntries = null) {
   const folderPath = path.dirname(resolved);
   const autoSubPath = findAutoSubtitle(resolved, directoryEntries);
   const needsStream = detectNeedsStream(resolved, ext);
+
+  return {
+    filePath: resolved,
+    fileUrl: toMediaUrl(resolved),
+    rawFileUrl: pathToFileURL(resolved).href,
+    name: path.basename(resolved),
+    title: path.basename(resolved, path.extname(resolved)),
+    ext,
+    isAudio,
+    needsStream,
+    folderPath,
+    folderName: path.basename(folderPath) || folderPath,
+    autoSubPath
+  };
+}
+
+/**
+ * Asynchronously build media item descriptor with non-blocking byte sniffing
+ * @param {string} filePath
+ * @param {Array|null} directoryEntries
+ * @returns {Promise<Object>}
+ */
+async function buildMediaItemAsync(filePath, directoryEntries = null) {
+  const resolved = path.resolve(filePath);
+  const ext = path.extname(resolved).toLowerCase();
+  const isAudio = AUDIO_EXTENSIONS.has(ext);
+  const folderPath = path.dirname(resolved);
+  const autoSubPath = findAutoSubtitle(resolved, directoryEntries);
+  const needsStream = await detectNeedsStreamAsync(resolved, ext);
 
   return {
     filePath: resolved,
@@ -546,6 +1104,65 @@ function scanMediaFolder(folderPath) {
 }
 
 /**
+ * Asynchronously scan directory for media items and subdirectories.
+ * Uses non-blocking fs.promises.readdir and chunked asynchronous media item inspection
+ * to completely eliminate Electron Main process UI freezing.
+ * @param {string} folderPath
+ * @returns {Promise<Object>}
+ */
+async function scanMediaFolderAsync(folderPath) {
+  try {
+    const resolvedDir = path.resolve(folderPath);
+    const entries = await fs.promises.readdir(resolvedDir, { withFileTypes: true });
+
+    const subfolders = entries
+      .filter((d) => d.isDirectory() && !d.name.startsWith('.') && !d.name.startsWith('$'))
+      .map((d) => d.name)
+      .sort(naturalCompare)
+      .map((name) => ({
+        name,
+        folderPath: path.join(resolvedDir, name)
+      }));
+
+    const fileEntries = entries
+      .filter((d) => d.isFile() && MEDIA_EXTENSIONS.has(path.extname(d.name).toLowerCase()))
+      .map((d) => d.name)
+      .sort(naturalCompare);
+
+    // Chunked batching (20 files at a time) to prevent file-descriptor exhaustion while remaining non-blocking
+    const chunkSize = 20;
+    const items = [];
+    for (let i = 0; i < fileEntries.length; i += chunkSize) {
+      const chunk = fileEntries.slice(i, i + chunkSize);
+      const chunkItems = await Promise.all(
+        chunk.map((name) => buildMediaItemAsync(path.join(resolvedDir, name), entries))
+      );
+      items.push(...chunkItems);
+    }
+
+    const parentDir = path.dirname(resolvedDir);
+
+    return {
+      folderPath: resolvedDir,
+      parentPath: parentDir !== resolvedDir ? parentDir : null,
+      folderName: path.basename(resolvedDir) || resolvedDir,
+      subfolders,
+      items
+    };
+  } catch (err) {
+    logger.warn(`Failed to scan media folder async "${folderPath}":`, err.message);
+    return {
+      folderPath,
+      parentPath: null,
+      folderName: path.basename(folderPath || ''),
+      subfolders: [],
+      items: [],
+      error: err.message
+    };
+  }
+}
+
+/**
  * Extract media item and sibling folder from command line arguments
  * @param {Array} argv
  * @returns {Object|null}
@@ -585,11 +1202,14 @@ function extractEmbeddedSubtitleVtt(filePath, trackIndex = 0, timeoutMs = 8000) 
       const timer = setTimeout(() => {
         if (!finished) {
           finished = true;
-          try { if (proc) proc.kill(); } catch {}
+          terminateProcessTree(proc);
           logger.warn(`Embedded subtitle extraction timed out after ${timeoutMs}ms: ${filePath}`);
           resolve({ ok: false, content: null });
         }
       }, timeoutMs);
+      if (typeof timer.unref === 'function') {
+        timer.unref();
+      }
 
       proc = spawn(FFMPEG_PATH, [
         '-nostdin',
@@ -670,13 +1290,21 @@ module.exports = {
   detectNeedsStream,
   detectNeedsStreamAsync,
   probeMediaFile,
+  classifySubtitleStream,
+  extractEmbeddedShowInfo,
   resolveAnimeChapters,
   detectSubtitleLanguage,
   naturalCompare,
   findAutoSubtitle,
   extractEmbeddedSubtitleVtt,
+  terminateProcessTree,
   toMediaUrl,
   buildMediaItem,
+  buildMediaItemAsync,
   scanMediaFolder,
-  resolveCliMediaFile
+  scanMediaFolderAsync,
+  resolveCliMediaFile,
+  isSensitivePath,
+  validateMediaProtocolUrl,
+  handleMediaProtocolRequest
 };

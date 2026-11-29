@@ -4,17 +4,22 @@
 //   - src/main/stream-manager.js  -> Dedicated stream & thumbnail process manager
 //   - src/main/logger.js         -> Structured, prefixed logging
 //   - src/main/session.js        -> Windows OS integrations & AI sandbox breakout
-//   - src/main/updater.js        -> GitHub Releases auto-updater & asset downloader
+//   - src/main/updater.js        -> GitHub Releases auto-updater & installer staging
 //   - src/main/media-resolver.js -> Media detection, sniffer, probing & folder indexing
 //   - src/main/ipc.js            -> Declarative IPC registry with injected services
 //   - src/main/server.js         -> Local HTTP AI control server with dynamic command registry
 
-const { app, BrowserWindow, protocol, net, Menu, shell, session } = require('electron');
+const { app, BrowserWindow, protocol, Menu, shell, session } = require('electron');
 const path = require('path');
 const fs = require('fs');
 const { Readable } = require('stream');
-const { pathToFileURL } = require('url');
-const { parseByteRange } = require('./src/main/media-resolver');
+const {
+  parseByteRange,
+  handleMediaProtocolRequest,
+  validateMediaProtocolUrl,
+  MEDIA_EXTENSIONS,
+  SUB_EXTENSIONS
+} = require('./src/main/media-resolver');
 
 // 1. Structured Logging Module
 const { createLogger } = require('./src/main/logger');
@@ -62,7 +67,6 @@ const container = createAppContainer();
 const windowManager = container.get('window');
 const streamManager = container.get('stream');
 const mediaService = container.get('media');
-const sessionService = container.get('session');
 const updaterService = container.get('updater');
 
 // 5. Connect Declarative IPC Registry with Injected Services
@@ -149,6 +153,9 @@ if (!isSingleInstance) {
 } else {
   const initialMedia = mediaService.resolveCliFile(process.argv);
   if (initialMedia) {
+    if (initialMedia.filePath && typeof app.addRecentDocument === 'function') {
+      try { app.addRecentDocument(initialMedia.filePath); } catch {}
+    }
     windowManager.setInitialMedia(initialMedia);
   }
 
@@ -158,6 +165,9 @@ if (!isSingleInstance) {
       windowManager.bringToFront(win);
       const payload = mediaService.resolveCliFile(commandLine);
       if (payload) {
+        if (payload.filePath && typeof app.addRecentDocument === 'function') {
+          try { app.addRecentDocument(payload.filePath); } catch {}
+        }
         windowManager.setInitialMedia(payload);
         win.webContents.send('media:initial', payload);
       }
@@ -167,64 +177,10 @@ if (!isSingleInstance) {
   app.whenReady().then(() => {
     Menu.setApplicationMenu(null);
 
-    protocol.handle('media', (request) => {
-      try {
-        const parsed = new URL(request.url);
-        let filePath = '';
-        if (process.platform === 'win32' && /^[a-zA-Z]$/.test(parsed.host)) {
-          filePath = parsed.host.toUpperCase() + ':' + decodeURIComponent(parsed.pathname);
-        } else {
-          let p = decodeURIComponent(parsed.pathname);
-          if (process.platform === 'win32' && /^\/[a-zA-Z]:/.test(p)) {
-            p = p.slice(1);
-          }
-          filePath = p;
-        }
-        filePath = path.resolve(filePath);
-
-        if (!fs.existsSync(filePath)) {
-          return new Response('Media file not found', { status: 404 });
-        }
-
-        const stat = fs.statSync(filePath);
-        const { isRange, start, end, chunkSize, total } = parseByteRange(request.headers.get('range'), stat.size);
-
-        const ext = path.extname(filePath).toLowerCase();
-        const mime = (ext === '.mp4' || ext === '.m4v') ? 'video/mp4' :
-                     (ext === '.webm') ? 'video/webm' :
-                     (ext === '.mkv') ? 'video/x-matroska' :
-                     (ext === '.mp3') ? 'audio/mpeg' :
-                     (ext === '.wav') ? 'audio/wav' :
-                     (ext === '.flac') ? 'audio/flac' : 'application/octet-stream';
-
-        // Large 2MB highWaterMark buffer eliminates any stream starvation while enabling instant byte-range seeking
-        const stream = fs.createReadStream(filePath, { start, end, highWaterMark: 2 * 1024 * 1024 });
-
-        if (isRange) {
-          return new Response(Readable.toWeb(stream), {
-            status: 206,
-            headers: {
-              'Content-Type': mime,
-              'Accept-Ranges': 'bytes',
-              'Content-Range': `bytes ${start}-${end}/${total}`,
-              'Content-Length': String(chunkSize)
-            }
-          });
-        }
-
-        return new Response(Readable.toWeb(stream), {
-          status: 200,
-          headers: {
-            'Content-Type': mime,
-            'Accept-Ranges': 'bytes',
-            'Content-Length': String(total)
-          }
-        });
-      } catch (err) {
-        mainLogger.warn('Media protocol error:', err.message);
-        return new Response('Media protocol error', { status: 500 });
-      }
-    });
+    // Privileged media:// protocol handler with strict extension allowlist and sensitive path protection
+    protocol.handle('media', (request) =>
+      handleMediaProtocolRequest(request, { fs, Readable, logger: mainLogger })
+    );
 
     // 4b. Stream Providers Header Rewriting (Bypasses anti-hotlink restrictions for providers like strm.cx/miruro/frostheron/coastowl/*.top)
     const { getRequiredHeadersForUrl, isStrmCdnUrl } = require('./src/main/stream-sniffer');
@@ -272,19 +228,9 @@ if (!isSingleInstance) {
 
 app.on('before-quit', () => {
   streamManager.killAll();
-  try {
-    if (container.has('mediaEditor')) {
-      container.get('mediaEditor').cleanupTempFiles();
-    }
-  } catch {}
 });
 
 app.on('window-all-closed', () => {
   streamManager.killAll();
-  try {
-    if (container.has('mediaEditor')) {
-      container.get('mediaEditor').cleanupTempFiles();
-    }
-  } catch {}
   if (process.platform !== 'darwin') app.quit();
 });

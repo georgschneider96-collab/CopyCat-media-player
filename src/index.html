@@ -8,6 +8,14 @@
   <link rel="stylesheet" href="styles.css" />
   <script src="vendor/hls.min.js"></script>
   <script src="icons.js"></script>
+  <script src="renderer-helpers.js"></script>
+  <script src="audio-engine.js"></script>
+  <script src="subtitle-engine.js"></script>
+  <script src="sidebar-library.js"></script>
+  <script src="sidebar-details.js"></script>
+  <script src="drawer-queue.js"></script>
+  <script src="chapter-engine.js"></script>
+  <script src="hotkey-engine.js"></script>
   <script defer src="app.js"></script>
 </head>
 <body>
@@ -32,14 +40,6 @@
       <div class="top-center" id="media-title">CopyCat media player</div>
 
       <div class="top-right">
-        <div class="top-dl-indicator hidden" id="top-dl-indicator" title="Download in progress — Click to open Download settings">
-          <span class="top-dl-icon">⬇</span>
-          <span class="top-dl-title" id="top-dl-title">Downloading...</span>
-          <span class="top-dl-pct" id="top-dl-pct">0%</span>
-          <div class="top-dl-track">
-            <div class="top-dl-fill" id="top-dl-fill" style="width:0%;"></div>
-          </div>
-        </div>
         <button class="icon-btn" id="btn-pip" title="Popup Mini Player (PiP)"></button>
         <div class="v-divider"></div>
         <button class="icon-btn win-btn" id="btn-minimize" title="Minimize"></button>
@@ -72,7 +72,7 @@
         <span class="menu-shortcut">B</span>
       </button>
       <button class="menu-item" id="menu-open-stream">
-        <span>Open Network Stream &amp; Downloader...</span>
+        <span>Open Network Stream...</span>
         <span class="menu-shortcut">Ctrl+N</span>
       </button>
       <div class="menu-sep"></div>
@@ -107,32 +107,46 @@
     <main class="main-body">
       <!-- Left Collapsible Folder Library Sidebar -->
       <aside class="library-sidebar collapsed" id="library-sidebar">
-        <div class="lib-header">
-          <div class="lib-shortcuts-bar">
-            <span>Shortcuts</span>
-            <div class="lib-shortcuts-actions">
-              <button class="lib-mini-link" id="btn-pin-shortcut" title="Pin a folder shortcut to sidebar">+ Pin</button>
-              <button class="lib-mini-link" id="btn-reset-shortcuts" title="Restore default shortcuts">Reset</button>
-            </div>
-          </div>
-          <div class="lib-quick-tabs" id="lib-quick-tabs"></div>
-          <div class="lib-search-row">
-            <span id="lib-search-icon"></span>
-            <input type="text" id="lib-search-input" placeholder="Search folder media..." autocomplete="off" />
-            <button type="button" class="lib-search-clear" id="btn-lib-search-clear" title="Clear search" style="display:none;">×</button>
-          </div>
-          <div class="lib-toolbar">
-            <div class="lib-folder-header" id="lib-folder-header" style="display:none;">
-              <span class="lib-folder-header-icon" id="lib-folder-header-icon"></span>
-              <span id="lib-folder-label" class="lib-folder-label" title=""></span>
-            </div>
-            <div class="lib-toolbar-actions">
-              <button class="lib-add-btn" id="btn-lib-open-folder" title="Browse a folder in sidebar">+ Folder</button>
-              <button class="lib-add-btn" id="btn-lib-open-files" title="Add specific file(s) to Queue">+ Queue</button>
-            </div>
-          </div>
+        <!-- Sidebar Tabs: Folder Library & Video Details -->
+        <div class="drawer-tabs sidebar-tabs" id="sidebar-tabs">
+          <button class="drawer-tab active" data-sidebar-tab="library" id="tab-sidebar-library">Folder Library</button>
+          <button class="drawer-tab" data-sidebar-tab="details" id="tab-sidebar-details">Video Details</button>
         </div>
-        <div class="lib-list" id="lib-list"></div>
+
+        <!-- View 1: Folder Library -->
+        <div class="sidebar-view" id="sidebar-view-library">
+          <div class="lib-header">
+            <div class="lib-shortcuts-bar">
+              <span>Shortcuts</span>
+              <div class="lib-shortcuts-actions">
+                <button class="lib-mini-link" id="btn-pin-shortcut" title="Pin a folder shortcut to sidebar">+ Pin</button>
+                <button class="lib-mini-link" id="btn-reset-shortcuts" title="Restore default shortcuts">Reset</button>
+              </div>
+            </div>
+            <div class="lib-quick-tabs" id="lib-quick-tabs"></div>
+            <div class="lib-search-row">
+              <span id="lib-search-icon"></span>
+              <input type="text" id="lib-search-input" placeholder="Search folder media..." autocomplete="off" />
+              <button type="button" class="lib-search-clear" id="btn-lib-search-clear" title="Clear search" style="display:none;">×</button>
+            </div>
+            <div class="lib-toolbar">
+              <div class="lib-folder-header" id="lib-folder-header" style="display:none;">
+                <span class="lib-folder-header-icon" id="lib-folder-header-icon"></span>
+                <span id="lib-folder-label" class="lib-folder-label" title=""></span>
+              </div>
+              <div class="lib-toolbar-actions">
+                <button class="lib-add-btn" id="btn-lib-open-folder" title="Browse a folder in sidebar">+ Folder</button>
+                <button class="lib-add-btn" id="btn-lib-open-files" title="Add specific file(s) to Queue">+ Queue</button>
+              </div>
+            </div>
+          </div>
+          <div class="lib-list" id="lib-list"></div>
+        </div>
+
+        <!-- View 2: Video Details (Embedded Metadata) -->
+        <div class="sidebar-view hidden" id="sidebar-view-details">
+          <div class="meta-details-body" id="meta-details-body"></div>
+        </div>
       </aside>
 
       <!-- Center Video & Visualizer Stage -->
@@ -188,7 +202,7 @@
             </svg>
           </div>
           <div class="shortcut-banner-body" id="update-prompt-body">
-            <div class="shortcut-banner-title" id="update-prompt-title">Update Available: v1.0.8</div>
+            <div class="shortcut-banner-title" id="update-prompt-title">Update Available</div>
             <div class="shortcut-banner-desc" id="update-prompt-desc">A new version of CopyCat media player is available on GitHub.</div>
             <div class="update-progress-wrap" id="update-banner-progress-wrap" style="display:none;margin-top:6px;">
               <div class="update-progress-bar" style="height:4px;background:rgba(255,255,255,0.1);border-radius:2px;overflow:hidden;">
@@ -253,29 +267,6 @@
             <div class="up-next-actions">
               <button class="primary-pill-btn up-next-btn-play" id="btn-up-next-play" type="button">Play Now ➔</button>
               <button class="ghost-pill-btn up-next-btn-dismiss" id="btn-up-next-dismiss" type="button" title="Dismiss countdown">Cancel</button>
-            </div>
-          </div>
-        </div>
-
-        <!-- Integrated In-Player Live Download Progress Bar HUD -->
-        <div class="player-dl-hud hidden" id="player-dl-hud">
-          <div class="player-dl-hud-header">
-            <div class="player-dl-hud-title-wrap">
-              <span class="player-dl-hud-badge" id="player-dl-hud-badge">⬇ DOWNLOADING</span>
-              <span class="player-dl-hud-title" id="player-dl-hud-title">Stream Video</span>
-            </div>
-            <span class="player-dl-hud-pct" id="player-dl-hud-pct">0%</span>
-          </div>
-          <div class="dl-progress-track player-dl-hud-track">
-            <div class="dl-progress-fill" id="player-dl-hud-fill" style="width:0%;"></div>
-          </div>
-          <div class="player-dl-hud-footer">
-            <span id="player-dl-hud-stats">0 MB • Preparing...</span>
-            <div class="player-dl-hud-actions">
-              <button class="primary-pill-btn" id="btn-player-dl-play" type="button" style="padding:3px 10px;font-size:11px;display:none;background:var(--accent);color:#fff;border-color:var(--accent);font-weight:600;">▶ Play Now</button>
-              <button class="ghost-pill-btn" id="btn-player-dl-queue" type="button" style="padding:3px 10px;font-size:11px;font-weight:600;">+ Queue It Up</button>
-              <button class="ghost-pill-btn" id="btn-player-dl-cancel" type="button" style="padding:3px 8px;font-size:10.5px;color:#ff6b6b;display:none;">Cancel</button>
-              <button class="ghost-pill-btn" id="btn-player-dl-dismiss" type="button" style="padding:3px 8px;font-size:11px;" title="Dismiss (or auto-closes in 5s)">✕</button>
             </div>
           </div>
         </div>
@@ -411,6 +402,10 @@
         <div class="pop-row">
           <span class="pop-label">Show Subtitles</span>
           <button class="jux-switch on" id="sw-sub-enabled" type="button"></button>
+        </div>
+        <div class="pop-row">
+          <span class="pop-label">Show Insert / Forced Subtitles</span>
+          <button class="jux-switch on" id="sw-forced-sub-enabled" type="button" title="Always display signs, songs, and on-screen text translations even when full subtitles are off"></button>
         </div>
         <!-- Embedded Subtitle Track Selector -->
         <div class="pop-row" id="row-sub-track" style="display:none;">
@@ -573,13 +568,9 @@
             <span class="nav-dot"></span>
             <span>Keyboard Shortcuts</span>
           </button>
-          <button class="settings-nav-btn" data-settings-tab="stream-download">
+          <button class="settings-nav-btn" data-settings-tab="stream">
             <span class="nav-dot"></span>
-            <span>Stream &amp; Download</span>
-          </button>
-          <button class="settings-nav-btn" data-settings-tab="media-editor">
-            <span class="nav-dot"></span>
-            <span>File &amp; Media Tools</span>
+            <span>Network &amp; Online Stream</span>
           </button>
           <div class="settings-group-lbl" style="margin-top:8px;">Developer &amp; AI</div>
           <button class="settings-nav-btn" data-settings-tab="ai">
@@ -833,6 +824,14 @@
 
               <div class="pop-row">
                 <div style="flex:1;min-width:0;padding-right:12px;">
+                  <div class="settings-section-title" style="margin-bottom:2px;">Online AniSkip Fallback</div>
+                  <div style="font-size:11.5px;color:var(--text-muted);">Automatically look up community Opening/Ending timestamps online when a video has no embedded chapters</div>
+                </div>
+                <button class="jux-switch on" id="sw-aniskip-enabled" type="button" style="flex-shrink:0;"></button>
+              </div>
+
+              <div class="pop-row">
+                <div style="flex:1;min-width:0;padding-right:12px;">
                   <div class="settings-section-title" style="margin-bottom:2px;">Sleep Timer</div>
                   <div style="font-size:11.5px;color:var(--text-muted);" id="sleep-timer-desc">Automatically pause playback after a set duration</div>
                 </div>
@@ -982,8 +981,8 @@
               </div>
             </div>
 
-            <!-- Panel: Stream & Download -->
-            <div class="settings-panel" data-settings-panel="stream-download" style="display:none;flex-direction:column;gap:18px;">
+            <!-- Panel: Network & Online Stream -->
+            <div class="settings-panel" data-settings-panel="stream" style="display:none;flex-direction:column;gap:18px;">
               <!-- 1. Direct Stream URL & Ingestion Card -->
               <div class="stream-card">
                 <div class="settings-section-title" style="margin-bottom:4px;display:flex;align-items:center;gap:8px;">
@@ -996,30 +995,8 @@
                 <div class="stream-input-wrap">
                   <input type="text" id="stream-url-input" class="stream-url-field" placeholder="https://example.com/stream/playlist.m3u8, .mp4, or video webpage URL" spellcheck="false" autocomplete="off" />
                   <button class="stream-probe-btn" id="btn-stream-paste" type="button" title="Paste URL from clipboard">Paste</button>
-                  <button class="stream-probe-btn" id="btn-stream-probe" type="button" title="Inspect URL format & stream info">Probe</button>
+                  <button class="stream-probe-btn" id="btn-stream-probe" type="button" title="Inspect URL format &amp; stream info">Probe</button>
                   <button class="stream-probe-btn" id="btn-stream-next-ep" type="button" title="Increment to Next Episode (+1)">+1 Ep</button>
-                  <button class="stream-probe-btn" id="btn-stream-season" type="button" title="Configure and download whole season">Season</button>
-                </div>
-                <div class="stream-filename-row" style="display:flex;align-items:center;gap:8px;margin-top:8px;">
-                  <span style="font-size:11.5px;color:var(--text-muted);font-weight:600;white-space:nowrap;">File Name:</span>
-                  <input type="text" id="stream-filename-input" class="stream-url-field" style="flex:1;padding:6px 10px;font-size:12px;" placeholder="Custom file name" spellcheck="false" autocomplete="off" />
-                </div>
-                <div id="stream-season-panel" class="stream-probe-card" style="display:none;margin-top:8px;padding:8px 12px;background:rgba(255,255,255,0.03);border:1px solid var(--border-panel);border-radius:6px;">
-                  <div style="display:flex;flex-wrap:wrap;align-items:center;gap:10px;">
-                    <div style="display:flex;align-items:center;gap:6px;">
-                      <span style="font-size:11.5px;color:var(--text-muted);font-weight:600;">From Ep:</span>
-                      <input type="number" id="season-from-ep" class="stream-url-field" style="width:60px;padding:4px 8px;font-size:12px;text-align:center;" value="1" min="1" max="9999" />
-                    </div>
-                    <div style="display:flex;align-items:center;gap:6px;">
-                      <span style="font-size:11.5px;color:var(--text-muted);font-weight:600;">To Ep:</span>
-                      <input type="number" id="season-to-ep" class="stream-url-field" style="width:60px;padding:4px 8px;font-size:12px;text-align:center;" value="12" min="1" max="9999" />
-                    </div>
-                    <div style="display:flex;align-items:center;gap:6px;flex:1;min-width:180px;">
-                      <span style="font-size:11.5px;color:var(--text-muted);font-weight:600;white-space:nowrap;">Series Folder:</span>
-                      <input type="text" id="season-folder-name" class="stream-url-field" style="flex:1;padding:4px 8px;font-size:12px;" placeholder="Folder name" spellcheck="false" autocomplete="off" />
-                    </div>
-                    <button class="stream-probe-btn" id="btn-queue-season" type="button" style="padding:5px 12px;font-size:11.5px;background:var(--accent);color:#fff;font-weight:600;" title="Queue entire season for sequential download">Queue Season</button>
-                  </div>
                 </div>
                 <div id="stream-probe-result" class="stream-probe-card" style="display:none;"></div>
                 <div class="stream-action-row">
@@ -1027,30 +1004,10 @@
                     <span id="btn-stream-play-icon" style="display:inline-flex;"></span>
                     <span>Play in CopyCat</span>
                   </button>
-                  <button class="stream-action-btn stream-dl-btn" id="btn-stream-download" type="button">
-                    <span id="btn-stream-dl-icon" style="display:inline-flex;"></span>
-                    <span>Download to PC</span>
-                  </button>
                 </div>
               </div>
 
-              <!-- 2. Active Background Downloads Queue & Live Progress Bars -->
-              <div id="dl-queue-section" style="padding-top:12px;border-top:1px solid var(--border-panel);display:none;">
-                <div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:10px;">
-                  <div class="settings-section-title">
-                    <span>Download Progress &amp; Queue</span>
-                    <span class="update-status-pill" id="dl-queue-count" style="display:none;font-size:10px;margin-left:8px;padding:2px 8px;">0 Active</span>
-                  </div>
-                  <div style="display:flex;align-items:center;gap:6px;">
-                    <button class="ghost-pill-btn" id="btn-halt-all-dl" type="button" style="padding:4px 10px;font-size:11px;display:none;color:#ff6b6b;border-color:rgba(255,107,107,0.3);" title="Halt all active and queued downloads">Halt All</button>
-                    <button class="ghost-pill-btn" id="btn-clear-completed-dl" type="button" style="padding:4px 10px;font-size:11px;display:none;">Clear Completed</button>
-                  </div>
-                </div>
-
-                <div id="dl-queue-container" class="dl-queue-list"></div>
-              </div>
-
-              <!-- 3. Streaming Portals & Search Presets -->
+              <!-- 2. Streaming Presets & Web Launchers -->
               <div style="padding-top:12px;border-top:1px solid var(--border-panel);">
                 <div class="settings-section-title" style="margin-bottom:4px;">Streaming Presets &amp; Web Launchers</div>
                 <div style="font-size:12px;color:var(--text-muted);margin-bottom:10px;">
@@ -1071,427 +1028,6 @@
                     </div>
                     <div class="portal-desc">Direct progressive web streams and video broadcasts</div>
                   </button>
-                </div>
-              </div>
-
-              <!-- 4. Target Folder & Preferences -->
-              <div class="pop-row" style="padding-top:14px;border-top:1px solid var(--border-panel);">
-                <div>
-                  <div class="settings-section-title" style="margin-bottom:2px;">Downloads Storage Folder</div>
-                  <div style="font-size:11.5px;color:var(--text-muted);font-family:monospace;" id="download-folder-display">Loading folder...</div>
-                </div>
-                <div style="display:flex;align-items:center;gap:8px;">
-                  <button class="ghost-pill-btn" id="btn-choose-dl-folder" type="button" style="padding:6px 12px;font-size:12px;">Browse...</button>
-                  <button class="ghost-pill-btn" id="btn-open-dl-folder" type="button" style="padding:6px 12px;font-size:12px;">Open Folder</button>
-                </div>
-              </div>
-
-              <div class="pop-row">
-                <div>
-                  <div class="settings-section-title" style="margin-bottom:2px;">Auto-Play Completed Downloads</div>
-                  <div style="font-size:11.5px;color:var(--text-muted);">Automatically load and start playback in CopyCat as soon as a download finishes</div>
-                </div>
-                <button class="jux-switch on" id="sw-auto-play-dl" type="button" role="switch" aria-checked="true" title="Toggle auto-play on download completion"></button>
-              </div>
-            </div>
-
-            <!-- Panel: File & Media Tools (Converter, Subtitle Embedder, Metadata Editor) -->
-            <div class="settings-panel" data-settings-panel="media-editor" style="display:none;flex-direction:column;gap:10px;min-width:0;max-width:100%;">
-              <!-- 1. Source Video Selection Card -->
-              <div class="stream-card editor-card" style="padding:12px 14px;min-width:0;max-width:100%;">
-                <div class="settings-section-title" style="margin-bottom:2px;display:flex;align-items:center;gap:8px;">
-                  <span style="color:var(--accent);display:inline-flex;">
-                    <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-                      <polygon points="23 7 16 12 23 17 23 7"></polygon>
-                      <rect x="1" y="5" width="15" height="14" rx="2" ry="2"></rect>
-                    </svg>
-                  </span>
-                  <span>Target Video File</span>
-                </div>
-                <div style="font-size:11.5px;color:var(--text-muted);margin-bottom:8px;">
-                  Select a local video file to convert formats, look up &amp; embed subtitles, or inspect and update metadata tags.
-                </div>
-                <div class="stream-input-wrap" style="min-width:0;max-width:100%;">
-                  <input type="text" id="editor-source-path" class="stream-url-field" style="min-width:0;" placeholder="Select or paste a video file path (e.g. C:\Videos\movie.mkv)" spellcheck="false" autocomplete="off" />
-                  <button class="stream-probe-btn" id="btn-editor-probe-file" type="button" title="Probe, inspect, and preload this video file" style="background:var(--accent);color:#fff;font-weight:600;padding:8px 14px;border-left:1px solid rgba(255,255,255,0.15);display:flex;align-items:center;gap:6px;cursor:pointer;flex-shrink:0;">
-                    <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round">
-                      <circle cx="11" cy="11" r="8"></circle>
-                      <line x1="21" y1="21" x2="16.65" y2="16.65"></line>
-                    </svg>
-                    <span>Probe File</span>
-                  </button>
-                  <button class="stream-probe-btn" id="btn-editor-browse-file" type="button" style="flex-shrink:0;" title="Browse for video file on your PC">Browse...</button>
-                  <button class="stream-probe-btn" id="btn-editor-use-current" type="button" style="flex-shrink:0;" title="Load currently playing video in CopyCat">Use Playing</button>
-                </div>
-
-                <!-- Probed File Details & Auto-Preload Analysis Card -->
-                <div id="editor-file-badge" class="stream-probe-card" style="display:none;margin-top:8px;padding:8px 12px;border:1px solid rgba(var(--accent-rgb),0.3);background:rgba(var(--accent-rgb),0.03);border-radius:8px;min-width:0;max-width:100%;">
-                  <div style="display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:6px;margin-bottom:4px;">
-                    <div style="display:flex;align-items:center;gap:8px;font-size:12px;font-weight:600;color:var(--text-primary);min-width:0;">
-                      <span style="color:var(--accent);display:inline-flex;flex-shrink:0;">
-                        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-                          <circle cx="12" cy="12" r="10"></circle>
-                          <line x1="12" y1="16" x2="12" y2="12"></line>
-                          <line x1="12" y1="8" x2="12.01" y2="8"></line>
-                        </svg>
-                      </span>
-                      <span id="editor-badge-filename" style="max-width:340px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">video.mp4</span>
-                      <span id="editor-badge-size" class="update-status-pill" style="font-size:10px;padding:2px 6px;flex-shrink:0;">0 MB</span>
-                    </div>
-                    <span id="editor-badge-preload-status" class="update-status-pill" style="font-size:10px;background:rgba(46,196,182,0.15);color:#2EC4B6;border:1px solid rgba(46,196,182,0.3);padding:2px 8px;flex-shrink:0;">
-                      ✓ Auto-Preloaded
-                    </span>
-                  </div>
-                  <div style="display:flex;gap:6px;flex-wrap:wrap;" id="editor-badge-pills">
-                    <span id="editor-badge-format" class="update-status-pill" style="font-size:10px;background:rgba(255,255,255,0.06);">MP4</span>
-                    <span id="editor-badge-res" class="update-status-pill" style="font-size:10px;background:rgba(255,255,255,0.06);">1920x1080</span>
-                    <span id="editor-badge-duration" class="update-status-pill" style="font-size:10px;background:rgba(255,255,255,0.06);">00:00</span>
-                    <span id="editor-badge-audio" class="update-status-pill" style="font-size:10px;background:rgba(255,255,255,0.06);">Audio</span>
-                    <span id="editor-badge-sub" class="update-status-pill" style="font-size:10px;background:rgba(255,255,255,0.06);">Subs</span>
-                  </div>
-                </div>
-              </div>
-
-              <!-- 2. Sub-tab Segmented Switcher -->
-              <div class="editor-subnav" style="display:flex;gap:6px;background:rgba(255,255,255,0.03);padding:4px;border-radius:9px;border:1px solid var(--border-panel);">
-                <button class="editor-subnav-btn active" data-editor-subtab="converter" type="button" style="flex:1;padding:8px 12px;font-size:12px;font-weight:600;border-radius:7px;border:none;background:var(--accent);color:#fff;cursor:pointer;transition:all 0.15s ease;">
-                  Format Converter
-                </button>
-                <button class="editor-subnav-btn" data-editor-subtab="subtitles" type="button" style="flex:1;padding:8px 12px;font-size:12px;font-weight:600;border-radius:7px;border:none;background:transparent;color:var(--text-muted);cursor:pointer;transition:all 0.15s ease;">
-                  Subtitle Embedder &amp; Lookup
-                </button>
-                <button class="editor-subnav-btn" data-editor-subtab="metadata" type="button" style="flex:1;padding:8px 12px;font-size:12px;font-weight:600;border-radius:7px;border:none;background:transparent;color:var(--text-muted);cursor:pointer;transition:all 0.15s ease;">
-                  Metadata &amp; Tags
-                </button>
-              </div>
-
-              <!-- 3. Sub-panel: Format Converter -->
-              <div id="subpanel-converter" class="editor-subpanel" style="display:flex;flex-direction:column;gap:14px;">
-                <div class="stream-card">
-                  <div class="settings-section-title" style="margin-bottom:2px;">Video &amp; Audio Container Converter</div>
-                  <div style="font-size:11.5px;color:var(--text-muted);margin-bottom:14px;">
-                    Convert between popular video formats or extract high-fidelity audio tracks using FFmpeg remuxing or encoding.
-                  </div>
-
-                  <div style="display:grid;grid-template-columns:1fr 1fr;gap:12px;margin-bottom:12px;">
-                    <div>
-                      <label style="display:block;font-size:11.5px;font-weight:600;color:var(--text-secondary);margin-bottom:6px;">Target Format / Container:</label>
-                      <select id="converter-format-select" class="stream-url-field" style="width:100%;padding:8px 10px;font-size:12.5px;cursor:pointer;">
-                        <option value="mp4" selected>MP4 (.mp4 - Universal Compatibility)</option>
-                        <option value="mkv">MKV (.mkv - Matroska Multimedia)</option>
-                        <option value="webm">WebM (.webm - Web Video / VP9)</option>
-                        <option value="mov">MOV (.mov - Apple QuickTime)</option>
-                        <option value="avi">AVI (.avi - Audio Video Interleave)</option>
-                        <option value="mp3">MP3 (.mp3 - Audio Only Extraction)</option>
-                        <option value="aac">AAC (.aac - High Quality Audio)</option>
-                      </select>
-                    </div>
-                    <div>
-                      <label style="display:block;font-size:11.5px;font-weight:600;color:var(--text-secondary);margin-bottom:6px;">Conversion Engine Mode:</label>
-                      <select id="converter-mode-select" class="stream-url-field" style="width:100%;padding:8px 10px;font-size:12.5px;cursor:pointer;">
-                        <option value="remux" selected>Fast Stream Remux (Lossless, ~2 sec, 0 re-encode)</option>
-                        <option value="reencode">Re-encode (Full transcode via x264/AAC)</option>
-                      </select>
-                    </div>
-                  </div>
-
-                  <!-- Extra Re-encode Options (hidden in remux mode) -->
-                  <div id="converter-reencode-options" style="display:none;grid-template-columns:1fr 1fr;gap:12px;margin-bottom:12px;padding:10px;background:rgba(255,255,255,0.02);border:1px solid var(--border-panel);border-radius:8px;">
-                    <div>
-                      <label style="display:block;font-size:11px;font-weight:600;color:var(--text-secondary);margin-bottom:4px;">Video Resolution Preset:</label>
-                      <select id="converter-res-select" class="stream-url-field" style="width:100%;padding:6px 8px;font-size:12px;">
-                        <option value="original" selected>Same as Source (Preserve)</option>
-                        <option value="1080">1080p Full HD (1920x1080)</option>
-                        <option value="720">720p HD (1280x720)</option>
-                        <option value="480">480p SD (854x480)</option>
-                      </select>
-                    </div>
-                    <div>
-                      <label style="display:block;font-size:11px;font-weight:600;color:var(--text-secondary);margin-bottom:4px;">Quality Preset (CRF):</label>
-                      <select id="converter-crf-select" class="stream-url-field" style="width:100%;padding:6px 8px;font-size:12px;">
-                        <option value="18">Visually Lossless (CRF 18)</option>
-                        <option value="23" selected>Balanced Quality &amp; Size (CRF 23)</option>
-                        <option value="28">Small File Size (CRF 28)</option>
-                      </select>
-                    </div>
-                  </div>
-
-                  <div style="margin-bottom:14px;">
-                    <label style="display:block;font-size:11.5px;font-weight:600;color:var(--text-secondary);margin-bottom:6px;">Custom Destination File (Optional):</label>
-                    <div class="stream-input-wrap">
-                      <input type="text" id="converter-output-path" class="stream-url-field" placeholder="Auto-generated in the same folder with new format extension" spellcheck="false" autocomplete="off" />
-                      <button class="stream-probe-btn" id="btn-converter-browse-dest" type="button" title="Choose specific output file name">Choose...</button>
-                    </div>
-                  </div>
-
-                  <div style="display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:10px;">
-                    <button class="stream-action-btn stream-dl-btn" id="btn-start-convert" type="button" style="padding:9px 18px;font-size:13px;font-weight:600;">
-                      <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="margin-right:6px;">
-                        <polyline points="23 4 23 10 17 10"></polyline>
-                        <polyline points="1 20 1 14 7 14"></polyline>
-                        <path d="M3.51 9a9 9 0 0 1 14.85-3.36L23 10M1 14l4.64 4.36A9 9 0 0 0 20.49 15"></path>
-                      </svg>
-                      <span>Start Conversion</span>
-                    </button>
-                    <div id="converter-summary-text" style="font-size:11.5px;color:var(--text-muted);">
-                      Fast remux preserves 100% original stream bits with no quality loss.
-                    </div>
-                  </div>
-
-                  <!-- Live Conversion Progress Bar & Controls -->
-                  <div id="converter-progress-box" style="display:none;margin-top:14px;padding:12px;background:rgba(0,0,0,0.3);border:1px solid var(--border-panel);border-radius:8px;">
-                    <div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:6px;">
-                      <span id="converter-status-label" style="font-size:12px;font-weight:600;color:var(--text-primary);">Converting...</span>
-                      <span id="converter-percent-label" style="font-size:12px;font-weight:700;color:var(--accent);">0%</span>
-                    </div>
-                    <div style="height:6px;width:100%;background:rgba(255,255,255,0.08);border-radius:3px;overflow:hidden;margin-bottom:8px;">
-                      <div id="converter-progress-bar" style="height:100%;width:0%;background:var(--accent);transition:width 0.2s ease;"></div>
-                    </div>
-                    <div style="display:flex;align-items:center;justify-content:space-between;font-size:11px;color:var(--text-muted);">
-                      <span id="converter-stats-label">Time: 00:00 | Speed: 0x | 0 fps</span>
-                      <button class="ghost-pill-btn" id="btn-converter-cancel" type="button" style="padding:3px 10px;font-size:11px;color:#ff6b6b;border-color:rgba(255,107,107,0.3);">Cancel</button>
-                    </div>
-                  </div>
-
-                  <!-- Completed notification banner -->
-                  <div id="converter-complete-banner" style="display:none;margin-top:14px;padding:12px;background:rgba(46,204,113,0.1);border:1px solid rgba(46,204,113,0.3);border-radius:8px;">
-                    <div style="display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:8px;">
-                      <div style="display:flex;align-items:center;gap:8px;color:#2ecc71;font-size:12.5px;font-weight:600;">
-                        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><polyline points="20 6 9 17 4 12"></polyline></svg>
-                        <span>Conversion Completed Successfully!</span>
-                      </div>
-                      <div style="display:flex;gap:6px;">
-                        <button class="ghost-pill-btn" id="btn-converter-play-result" type="button" style="padding:4px 10px;font-size:11.5px;">Play Now</button>
-                        <button class="ghost-pill-btn" id="btn-converter-show-result" type="button" style="padding:4px 10px;font-size:11.5px;">Show in Folder</button>
-                      </div>
-                    </div>
-                  </div>
-                </div>
-              </div>
-
-              <!-- 4. Sub-panel: Subtitle Embedder & Lookup -->
-              <div id="subpanel-subtitles" class="editor-subpanel" style="display:none;flex-direction:column;gap:10px;min-width:0;max-width:100%;">
-                <!-- Online OpenSubtitles & Local Search Card -->
-                <div class="stream-card" style="padding:12px 14px;min-width:0;max-width:100%;">
-                  <div class="settings-section-title" style="margin-bottom:2px;">Online Subtitle Lookup (OpenSubtitles)</div>
-                  <div style="font-size:11.5px;color:var(--text-muted);margin-bottom:8px;">
-                    Search and find matching subtitle tracks for your media without needing an API key.
-                  </div>
-                  <div style="display:flex;gap:8px;margin-bottom:8px;flex-wrap:wrap;min-width:0;">
-                    <input type="text" id="sub-search-query" class="stream-url-field" style="flex:1;min-width:160px;padding:7px 11px;font-size:12.5px;" placeholder="Movie or series name" spellcheck="false" autocomplete="off" />
-                    <select id="sub-search-lang" class="stream-url-field" style="width:150px;padding:7px 10px;font-size:12px;cursor:pointer;flex-shrink:0;">
-                      <option value="eng" selected>English (eng)</option>
-                      <option value="jpn">Japanese (jpn)</option>
-                      <option value="ger">German (ger)</option>
-                      <option value="hun">Hungarian (hun)</option>
-                      <option value="spa">Spanish (spa)</option>
-                      <option value="fre">French (fre)</option>
-                      <option value="ita">Italian (ita)</option>
-                      <option value="por">Portuguese (por)</option>
-                      <option value="rus">Russian (rus)</option>
-                      <option value="kor">Korean (kor)</option>
-                      <option value="chi">Chinese (chi)</option>
-                      <option value="ara">Arabic (ara)</option>
-                      <option value="pol">Polish (pol)</option>
-                      <option value="tur">Turkish (tur)</option>
-                      <option value="hin">Hindi (hin)</option>
-                      <option value="nld">Dutch (nld)</option>
-                      <option value="all">All Languages</option>
-                    </select>
-                    <button class="stream-probe-btn" id="btn-sub-search-online" type="button" style="padding:0 14px;border-radius:6px;background:rgba(var(--accent-rgb),0.15);color:var(--accent);font-weight:600;flex-shrink:0;">
-                      Search
-                    </button>
-                    <button class="ghost-pill-btn" id="btn-sub-detect-local" type="button" style="padding:0 12px;font-size:11.5px;flex-shrink:0;">
-                      Local Files
-                    </button>
-                  </div>
-
-                  <!-- Subtitle Search Results Box -->
-                  <div id="sub-results-container" style="display:none;max-height:175px;overflow-y:auto;overflow-x:hidden;border:1px solid var(--border-panel);border-radius:8px;background:rgba(0,0,0,0.2);padding:6px;min-width:0;max-width:100%;box-sizing:border-box;">
-                    <!-- Injected subtitle rows -->
-                  </div>
-                </div>
-
-                <!-- Embed Subtitle into Video Card -->
-                <div class="stream-card" style="padding:12px 14px;min-width:0;max-width:100%;">
-                  <div class="settings-section-title" style="margin-bottom:2px;">Embed Subtitle into Video Container</div>
-                  <div style="font-size:11.5px;color:var(--text-muted);margin-bottom:10px;">
-                    Soft-mux subtitle tracks losslessly into MP4/MKV in ~2 seconds, or burn hardcoded subtitles directly into video frames.
-                  </div>
-
-                  <div style="margin-bottom:10px;">
-                    <label style="display:block;font-size:11.5px;font-weight:600;color:var(--text-secondary);margin-bottom:4px;">Selected Subtitle File (.srt, .vtt, .ass):</label>
-                    <div class="stream-input-wrap" style="min-width:0;max-width:100%;">
-                      <input type="text" id="sub-embed-file" class="stream-url-field" style="min-width:0;" placeholder="Pick a local subtitle file or click 'Use' from search above" spellcheck="false" autocomplete="off" />
-                      <button class="stream-probe-btn" id="btn-sub-browse-local" type="button" style="flex-shrink:0;" title="Browse for local subtitle file">Browse...</button>
-                    </div>
-                  </div>
-
-                  <div style="display:grid;grid-template-columns:1fr 1fr 1fr;gap:10px;margin-bottom:10px;">
-                    <div>
-                      <label style="display:block;font-size:11.5px;font-weight:600;color:var(--text-secondary);margin-bottom:4px;">Embedding Mode:</label>
-                      <select id="sub-embed-mode" class="stream-url-field" style="width:100%;padding:7px 10px;font-size:12px;cursor:pointer;">
-                        <option value="soft" selected>Soft Subtitles (Lossless remux)</option>
-                        <option value="hard">Hardsub Burn-in (Video frames)</option>
-                      </select>
-                    </div>
-                    <div>
-                      <label style="display:block;font-size:11.5px;font-weight:600;color:var(--text-secondary);margin-bottom:4px;">Track Language Code:</label>
-                      <select id="sub-embed-lang" class="stream-url-field" style="width:100%;padding:7px 10px;font-size:12px;cursor:pointer;">
-                        <option value="eng" selected>English (eng)</option>
-                        <option value="jpn">Japanese (jpn)</option>
-                        <option value="ger">German (ger)</option>
-                        <option value="hun">Hungarian (hun)</option>
-                        <option value="spa">Spanish (spa)</option>
-                        <option value="fre">French (fre)</option>
-                        <option value="ita">Italian (ita)</option>
-                        <option value="por">Portuguese (por)</option>
-                        <option value="rus">Russian (rus)</option>
-                        <option value="kor">Korean (kor)</option>
-                        <option value="chi">Chinese (chi)</option>
-                        <option value="ara">Arabic (ara)</option>
-                        <option value="pol">Polish (pol)</option>
-                        <option value="tur">Turkish (tur)</option>
-                        <option value="hin">Hindi (hin)</option>
-                      </select>
-                    </div>
-                    <div>
-                      <label style="display:block;font-size:11.5px;font-weight:600;color:var(--text-secondary);margin-bottom:4px;">Subtitle Track Title:</label>
-                      <input type="text" id="sub-embed-title" class="stream-url-field" style="width:100%;padding:7px 10px;font-size:12px;" value="English Subtitles" placeholder="e.g. English Subtitles" />
-                    </div>
-                  </div>
-
-                  <div style="display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:10px;">
-                    <button class="stream-action-btn stream-dl-btn" id="btn-start-sub-embed" type="button" style="padding:8px 16px;font-size:12.5px;font-weight:600;">
-                      <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="margin-right:6px;">
-                        <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"></path>
-                        <polyline points="7 10 12 15 17 10"></polyline>
-                        <line x1="12" y1="15" x2="12" y2="3"></line>
-                      </svg>
-                      <span>Embed Subtitles</span>
-                    </button>
-                    <div style="font-size:11px;color:var(--text-muted);">
-                      Soft subtitles are embedded into container tracks without loss of video quality.
-                    </div>
-                  </div>
-
-                  <!-- Subtitle Embed Progress Box -->
-                  <div id="sub-embed-progress-box" style="display:none;margin-top:10px;padding:10px;background:rgba(0,0,0,0.3);border:1px solid var(--border-panel);border-radius:8px;">
-                    <div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:6px;">
-                      <span id="sub-embed-status-label" style="font-size:12px;font-weight:600;color:var(--text-primary);">Embedding subtitles...</span>
-                      <span id="sub-embed-percent-label" style="font-size:12px;font-weight:700;color:var(--accent);">0%</span>
-                    </div>
-                    <div style="height:6px;width:100%;background:rgba(255,255,255,0.08);border-radius:3px;overflow:hidden;margin-bottom:8px;">
-                      <div id="sub-embed-progress-bar" style="height:100%;width:0%;background:var(--accent);transition:width 0.2s ease;"></div>
-                    </div>
-                    <div style="display:flex;align-items:center;justify-content:space-between;font-size:11px;color:var(--text-muted);">
-                      <span id="sub-embed-stats-label">Please wait...</span>
-                      <button class="ghost-pill-btn" id="btn-sub-embed-cancel" type="button" style="padding:3px 10px;font-size:11px;color:#ff6b6b;border-color:rgba(255,107,107,0.3);">Cancel</button>
-                    </div>
-                  </div>
-
-                  <!-- Subtitle Embed Complete Banner -->
-                  <div id="sub-embed-complete-banner" style="display:none;margin-top:10px;padding:10px;background:rgba(46,204,113,0.1);border:1px solid rgba(46,204,113,0.3);border-radius:8px;">
-                    <div style="display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:8px;">
-                      <div style="display:flex;align-items:center;gap:8px;color:#2ecc71;font-size:12.5px;font-weight:600;">
-                        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><polyline points="20 6 9 17 4 12"></polyline></svg>
-                        <span>Subtitles Successfully Embedded!</span>
-                      </div>
-                      <div style="display:flex;gap:6px;">
-                        <button class="ghost-pill-btn" id="btn-sub-embed-play-result" type="button" style="padding:4px 10px;font-size:11.5px;">Play Now</button>
-                        <button class="ghost-pill-btn" id="btn-sub-embed-show-result" type="button" style="padding:4px 10px;font-size:11.5px;">Show in Folder</button>
-                      </div>
-                    </div>
-                  </div>
-                </div>
-              </div>
-
-              <!-- 5. Sub-panel: Metadata & Tags Editor -->
-              <div id="subpanel-metadata" class="editor-subpanel" style="display:none;flex-direction:column;gap:10px;min-width:0;max-width:100%;">
-                <div class="stream-card" style="padding:12px 14px;min-width:0;max-width:100%;">
-                  <div style="display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:8px;margin-bottom:10px;">
-                    <div>
-                      <div class="settings-section-title" style="margin-bottom:1px;">Container Metadata &amp; Tag Editor</div>
-                      <div style="font-size:11px;color:var(--text-muted);">
-                        Read, customize, and write metadata tags directly into video files in seconds.
-                      </div>
-                    </div>
-                    <div style="display:flex;gap:6px;flex-wrap:wrap;">
-                      <button class="ghost-pill-btn" id="btn-meta-lookup-online" type="button" style="padding:4px 10px;font-size:11px;border-color:rgba(var(--accent-rgb),0.45);color:var(--accent);font-weight:600;" title="Look up official episode title, release year, studio, and plot synopsis online">Rip Online Metadata</button>
-                      <button class="ghost-pill-btn" id="btn-meta-pull" type="button" style="padding:4px 10px;font-size:11px;">Pull from File</button>
-                      <button class="ghost-pill-btn" id="btn-meta-detect-fn" type="button" style="padding:4px 10px;font-size:11px;">Auto-Detect from Filename</button>
-                    </div>
-                  </div>
-
-                  <!-- Form Fields Grid -->
-                  <div style="display:grid;grid-template-columns:1fr 1fr;gap:8px 12px;margin-bottom:8px;">
-                    <div>
-                      <label style="display:block;font-size:11px;font-weight:600;color:var(--text-secondary);margin-bottom:3px;">Title / Episode Title:</label>
-                      <input type="text" id="meta-field-title" class="stream-url-field" style="width:100%;padding:6px 10px;font-size:12px;" placeholder="Episode or media title" spellcheck="false" autocomplete="off" />
-                    </div>
-                    <div>
-                      <label style="display:block;font-size:11px;font-weight:600;color:var(--text-secondary);margin-bottom:3px;">Series / Show Name:</label>
-                      <input type="text" id="meta-field-show" class="stream-url-field" style="width:100%;padding:6px 10px;font-size:12px;" placeholder="Series or show name" spellcheck="false" autocomplete="off" />
-                    </div>
-                    <div>
-                      <label style="display:block;font-size:11px;font-weight:600;color:var(--text-secondary);margin-bottom:3px;">Season Number:</label>
-                      <input type="text" id="meta-field-season" class="stream-url-field" style="width:100%;padding:6px 10px;font-size:12px;" placeholder="Season number (e.g. 1)" spellcheck="false" autocomplete="off" />
-                    </div>
-                    <div>
-                      <label style="display:block;font-size:11px;font-weight:600;color:var(--text-secondary);margin-bottom:3px;">Episode Number:</label>
-                      <input type="text" id="meta-field-episode" class="stream-url-field" style="width:100%;padding:6px 10px;font-size:12px;" placeholder="Episode number (e.g. 1)" spellcheck="false" autocomplete="off" />
-                    </div>
-                    <div>
-                      <label style="display:block;font-size:11px;font-weight:600;color:var(--text-secondary);margin-bottom:3px;">Release Year / Date:</label>
-                      <input type="text" id="meta-field-year" class="stream-url-field" style="width:100%;padding:6px 10px;font-size:12px;" placeholder="Release year (YYYY)" spellcheck="false" autocomplete="off" />
-                    </div>
-                    <div>
-                      <label style="display:block;font-size:11px;font-weight:600;color:var(--text-secondary);margin-bottom:3px;">Artist / Author / Studio:</label>
-                      <input type="text" id="meta-field-artist" class="stream-url-field" style="width:100%;padding:6px 10px;font-size:12px;" placeholder="Studio, creator, or artist" spellcheck="false" autocomplete="off" />
-                    </div>
-                  </div>
-
-                  <div style="margin-bottom:8px;">
-                    <label style="display:block;font-size:11px;font-weight:600;color:var(--text-secondary);margin-bottom:3px;">Description / Synopsis:</label>
-                    <textarea id="meta-field-comment" class="stream-url-field" style="width:100%;height:52px;padding:6px 10px;font-size:11.5px;resize:vertical;" placeholder="Episode or movie synopsis..."></textarea>
-                  </div>
-
-                  <div style="display:flex;align-items:flex-end;justify-content:space-between;flex-wrap:wrap;gap:12px;">
-                    <div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap;">
-                      <div>
-                        <label style="display:block;font-size:11px;font-weight:600;color:var(--text-secondary);margin-bottom:3px;">Audio Stream 1 Language Tag (Optional):</label>
-                        <select id="meta-field-audio-lang" class="stream-url-field" style="width:190px;padding:6px 10px;font-size:12px;cursor:pointer;">
-                          <option value="" selected>None / Keep Original</option>
-                          <option value="eng">English (eng)</option>
-                          <option value="jpn">Japanese (jpn)</option>
-                          <option value="ger">German (ger)</option>
-                          <option value="hun">Hungarian (hun)</option>
-                          <option value="spa">Spanish (spa)</option>
-                          <option value="fre">French (fre)</option>
-                          <option value="ita">Italian (ita)</option>
-                          <option value="por">Portuguese (por)</option>
-                          <option value="rus">Russian (rus)</option>
-                          <option value="kor">Korean (kor)</option>
-                          <option value="chi">Chinese (chi)</option>
-                          <option value="ara">Arabic (ara)</option>
-                          <option value="pol">Polish (pol)</option>
-                          <option value="tur">Turkish (tur)</option>
-                          <option value="hin">Hindi (hin)</option>
-                        </select>
-                      </div>
-                      <button class="stream-action-btn stream-dl-btn" id="btn-save-metadata" type="button" style="padding:8px 16px;font-size:12.5px;font-weight:600;margin-top:16px;">
-                        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="margin-right:6px;">
-                          <path d="M19 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11l5 5v11a2 2 0 0 1-2 2z"></path>
-                          <polyline points="17 21 17 13 7 13 7 21"></polyline>
-                          <polyline points="7 3 7 8 15 8"></polyline>
-                        </svg>
-                        <span>Save &amp; Integrate Metadata</span>
-                      </button>
-                    </div>
-                    <div id="meta-save-feedback" style="font-size:11px;color:var(--text-muted);padding-bottom:6px;">
-                      Writes container tags losslessly in ~1s without re-encoding video or audio.
-                    </div>
-                  </div>
                 </div>
               </div>
             </div>
@@ -1595,7 +1131,7 @@ Start-Process explorer.exe "$env:LOCALAPPDATA\Programs\copycat-media-player\Copy
                 <div style="display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:8px;">
                   <div>
                     <div style="font-size:14px;font-weight:600;color:var(--text-primary);" id="update-card-title">CopyCat Update Available</div>
-                    <div style="font-size:12px;color:var(--text-muted);margin-top:2px;" id="update-card-versions">Current: v1.0.7 → Latest: v1.0.8</div>
+                    <div style="font-size:12px;color:var(--text-muted);margin-top:2px;" id="update-card-versions">Current: v1.4.0</div>
                   </div>
                   <span class="update-status-pill" id="update-status-pill" style="font-size:11px;font-weight:600;padding:4px 10px;border-radius:12px;background:rgba(var(--accent-rgb),0.18);color:var(--accent);">Update Ready</span>
                 </div>

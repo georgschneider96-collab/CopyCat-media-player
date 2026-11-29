@@ -13,6 +13,61 @@ const sniffCache = new Map(); // webpageUrl -> { timestamp, result }
 const hostHeaderRegistry = new Map();
 
 /**
+ * Test whether a hostname points to a private (RFC 1918), loopback, link-local, or internal network address
+ * @param {string} hostname
+ * @returns {boolean} True if private/loopback/internal, false if public host
+ */
+function isPrivateOrLoopbackHost(hostname) {
+  if (!hostname || typeof hostname !== 'string') return true;
+  const cleanHost = hostname.trim().toLowerCase().replace(/^\[|\]$/g, '');
+
+  if (
+    cleanHost === 'localhost' ||
+    cleanHost.endsWith('.localhost') ||
+    cleanHost === '0.0.0.0' ||
+    cleanHost === '::1' ||
+    cleanHost === '::'
+  ) {
+    return true;
+  }
+
+  // IPv4 dotted-decimal: A.B.C.D
+  const ipv4Match = cleanHost.match(/^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/);
+  if (ipv4Match) {
+    const [b0, b1, b2, b3] = ipv4Match.slice(1).map(Number);
+    if (b0 > 255 || b1 > 255 || b2 > 255 || b3 > 255) return true; // Malformed octet, block
+
+    // 127.0.0.0/8 (Loopback)
+    if (b0 === 127) return true;
+    // 0.0.0.0/8 (This host on this network)
+    if (b0 === 0) return true;
+    // 10.0.0.0/8 (RFC 1918 Private)
+    if (b0 === 10) return true;
+    // 172.16.0.0/12 (RFC 1918 Private: 172.16.0.0 - 172.31.255.255)
+    if (b0 === 172 && b1 >= 16 && b1 <= 31) return true;
+    // 192.168.0.0/16 (RFC 1918 Private)
+    if (b0 === 192 && b1 === 168) return true;
+    // 169.254.0.0/16 (RFC 3927 Link-Local / Cloud Metadata)
+    if (b0 === 169 && b1 === 254) return true;
+    // 100.64.0.0/10 (RFC 6598 Shared Address Space / CGNAT)
+    if (b0 === 100 && b1 >= 64 && b1 <= 127) return true;
+
+    return false;
+  }
+
+  // IPv6 address checks
+  if (cleanHost.includes(':')) {
+    if (cleanHost === '::1' || cleanHost === '::') return true;
+    // fc00::/7 (Unique Local Address)
+    if (/^f[cd][0-9a-f]{2}:/i.test(cleanHost) || /^fc00::/i.test(cleanHost) || /^fd[0-9a-f]{2}:/i.test(cleanHost)) return true;
+    // fe80::/10 (Link-Local Address)
+    if (/^fe[89ab][0-9a-f]:/i.test(cleanHost) || /^fe80:/i.test(cleanHost)) return true;
+  }
+
+  return false;
+}
+
+/**
  * Check if a URL matches the strm.cx / Miruro CDN pattern (*.top/m/*, *.top/a/*, etc.)
  */
 function isStrmCdnUrl(targetUrl) {
@@ -436,27 +491,38 @@ function runSnifferSession(webpageUrl, timeoutMs, strategy) {
         snifferWin.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
       }
 
-      // 2. Allow only http: and https: protocols; block file://, javascript:, custom schemes
+      // 2. Allow only http: and https: protocols; block private/loopback IP ranges and non-web schemes
       snifferWin.webContents.on('will-navigate', (event, navUrl) => {
         try {
           const u = new URL(navUrl);
           if (u.protocol !== 'http:' && u.protocol !== 'https:') {
             event.preventDefault();
             logger.warn(`Blocked sniffer navigation to forbidden protocol: ${navUrl}`);
+            return;
+          }
+          if (isPrivateOrLoopbackHost(u.hostname)) {
+            event.preventDefault();
+            logger.warn(`Blocked sniffer navigation to private/loopback host: ${navUrl}`);
+            return;
           }
         } catch {
           event.preventDefault();
         }
       });
 
-      // 3. Block subframes from navigating to local loopback endpoints or local files
+      // 3. Block subframes from navigating to private/loopback endpoints, non-HTTP protocols or local files
       snifferWin.webContents.on('will-frame-navigate', (event) => {
         try {
           const u = new URL(event.url);
-          const h = u.hostname.toLowerCase();
-          if (h === '127.0.0.1' || h === 'localhost' || h === '::1' || u.protocol === 'file:') {
+          if (u.protocol !== 'http:' && u.protocol !== 'https:') {
             event.preventDefault();
-            logger.warn(`Blocked sniffer frame navigation to local target: ${event.url}`);
+            logger.warn(`Blocked sniffer frame navigation to non-HTTP protocol: ${event.url}`);
+            return;
+          }
+          if (isPrivateOrLoopbackHost(u.hostname)) {
+            event.preventDefault();
+            logger.warn(`Blocked sniffer frame navigation to private/loopback target: ${event.url}`);
+            return;
           }
         } catch {}
       });
@@ -501,6 +567,7 @@ function runSnifferSession(webpageUrl, timeoutMs, strategy) {
 
 module.exports = {
   isStrmCdnUrl,
+  isPrivateOrLoopbackHost,
   registerStreamHostHeaders,
   getRequiredHeadersForUrl,
   sniffCache,

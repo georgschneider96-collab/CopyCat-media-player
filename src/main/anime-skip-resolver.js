@@ -1,13 +1,10 @@
 // src/main/anime-skip-resolver.js
 // Automated MyAnimeList & AniSkip Integration for CopyCat Media Player
 // Resolves anime title -> MAL ID via AniList GraphQL, queries AniSkip for exact OP/ED intervals,
-// and bakes contiguous chapter atoms directly into downloaded or local MP4/MKV files via FFmpeg stream-copy.
+// and generates contiguous in-memory chapter boundaries for real-time in-player timeline skipping.
 
 const https = require('https');
-const fs = require('fs');
 const path = require('path');
-const os = require('os');
-const { spawn } = require('child_process');
 const { createLogger } = require('./logger');
 
 const logger = createLogger('AnimeSkipResolver');
@@ -173,6 +170,100 @@ async function resolveMalId(seriesTitle) {
   return null;
 }
 
+const showMetadataCache = new Map(); // seriesTitle.toLowerCase() -> show metadata
+
+/**
+ * Clean HTML markup and formatting from AniList description / synopsis
+ */
+function cleanSynopsisText(raw) {
+  if (!raw || typeof raw !== 'string') return '';
+  return raw
+    .replace(/<br\s*\/?>/gi, '\n')
+    .replace(/<[^>]+>/g, '')
+    .replace(/&amp;/g, '&')
+    .replace(/&lt;/g, '<')
+    .replace(/&gt;/g, '>')
+    .replace(/&quot;/g, '"')
+    .replace(/&#039;/g, "'")
+    .replace(/\n{3,}/g, '\n\n')
+    .trim();
+}
+
+/**
+ * Query AniList for rich series / show metadata (title, year, studio, genres, synopsis)
+ * Completely free, zero API keys, and fast cached responses.
+ */
+async function fetchAnimeShowMetadata(seriesTitle) {
+  if (!seriesTitle || typeof seriesTitle !== 'string') return null;
+  const key = seriesTitle.trim().toLowerCase();
+  if (showMetadataCache.has(key)) {
+    return showMetadataCache.get(key);
+  }
+
+  try {
+    const query = `
+      query ($search: String) {
+        Media(search: $search, type: ANIME) {
+          id
+          idMal
+          title {
+            english
+            romaji
+            native
+          }
+          format
+          season
+          seasonYear
+          startDate {
+            year
+          }
+          episodes
+          genres
+          studios(isMain: true) {
+            nodes {
+              name
+              isAnimationStudio
+            }
+          }
+          description(asHtml: false)
+        }
+      }
+    `;
+    const payload = JSON.stringify({
+      query,
+      variables: { search: seriesTitle.trim() }
+    });
+
+    const res = await requestJson('https://graphql.anilist.co', {}, payload, 4000);
+    if (res.status === 200 && res.json && res.json.data && res.json.data.Media) {
+      const media = res.json.data.Media;
+      if (media.idMal) {
+        malIdCache.set(key, media.idMal);
+      }
+      const studioNode = (media.studios && Array.isArray(media.studios.nodes))
+        ? (media.studios.nodes.find((s) => s.isAnimationStudio) || media.studios.nodes[0])
+        : null;
+      const result = {
+        title: media.title?.english || media.title?.romaji || media.title?.native || seriesTitle,
+        englishTitle: media.title?.english || '',
+        romajiTitle: media.title?.romaji || '',
+        format: media.format || '',
+        year: media.startDate?.year || media.seasonYear || null,
+        studio: studioNode?.name || '',
+        genres: Array.isArray(media.genres) ? media.genres : [],
+        synopsis: cleanSynopsisText(media.description)
+      };
+      showMetadataCache.set(key, result);
+      return result;
+    }
+  } catch (err) {
+    logger.debug(`AniList metadata resolution failed for "${seriesTitle}":`, err.message);
+  }
+
+  showMetadataCache.set(key, null);
+  return null;
+}
+
 /**
  * Low-level query to AniSkip API for raw skip intervals
  */
@@ -239,20 +330,38 @@ async function fetchAnimeSkipTimes(malId, episodeNumber, durationSec = 1420) {
 
 /**
  * Build a contiguous, gap-free list of chapters across the full video duration
- * Strictly maps only verified AniSkip intervals (no guessing).
+ * Supports Opening (OP), Ending (ED), and Credits chapters.
  * Clamps all bounds within [0, totalDurationSec]
  */
 function buildContiguousChapters(skipData, totalDurationSec) {
-  if (!skipData || (!skipData.op && !skipData.ed)) return [];
-  const dur = Math.max(10, totalDurationSec || 1420);
-  const chapters = [];
+  if (!skipData || (!skipData.op && !skipData.ed && !skipData.credits)) return [];
+  let dur = Math.max(10, totalDurationSec || 1480);
 
+  // If user-provided ending or credits bounds extend past dur, dynamically expand dur
+  if (skipData.ed) {
+    if (skipData.ed.end !== undefined && skipData.ed.end !== null && skipData.ed.end > dur) {
+      dur = skipData.ed.end;
+    }
+    if (skipData.ed.start >= dur) {
+      dur = skipData.ed.start + 90;
+    }
+  }
+  if (skipData.credits) {
+    if (skipData.credits.end !== undefined && skipData.credits.end !== null && skipData.credits.end > dur) {
+      dur = skipData.credits.end;
+    }
+    if (skipData.credits.start >= dur) {
+      dur = skipData.credits.start + 60;
+    }
+  }
+
+  const chapters = [];
   let curTime = 0;
 
   // 1. Opening segment
   if (skipData.op && skipData.op.start < dur) {
-    const opStart = Math.max(0, Math.min(dur - 5, skipData.op.start));
-    const opEnd = Math.max(opStart + 5, Math.min(dur, skipData.op.end));
+    const opStart = Math.max(0, Math.min(dur - 2, skipData.op.start));
+    const opEnd = Math.max(opStart + 2, Math.min(dur, skipData.op.end));
 
     if (opStart > 1.5) {
       chapters.push({
@@ -270,10 +379,11 @@ function buildContiguousChapters(skipData, totalDurationSec) {
     curTime = opEnd;
   }
 
-  // 2. Main Episode content & Ending (strictly if verified ending was returned)
+  // 2. Main Episode content & Ending
   if (skipData.ed && skipData.ed.start < dur) {
-    const edStart = Math.max(curTime + 5, Math.min(dur - 5, skipData.ed.start));
-    const edEnd = Math.max(edStart + 5, Math.min(dur, skipData.ed.end));
+    const edStart = Math.max(curTime + 1, Math.min(dur - 1, skipData.ed.start));
+    const rawEdEnd = (skipData.ed.end !== undefined && skipData.ed.end !== null) ? skipData.ed.end : dur;
+    const edEnd = Math.max(edStart + 1, Math.min(dur, rawEdEnd));
 
     if (edStart > curTime) {
       chapters.push({
@@ -291,13 +401,35 @@ function buildContiguousChapters(skipData, totalDurationSec) {
     curTime = edEnd;
   }
 
-  // 3. Remainder / Post-Credits / Preview
-  if (curTime < dur - 1.0) {
-    const isEndingPresent = chapters.some((c) => c.title === 'Ending');
+  // 3. Credits segment (strictly if credits was provided)
+  if (skipData.credits && skipData.credits.start < dur) {
+    const credStart = Math.max(curTime, Math.min(dur - 1, skipData.credits.start));
+    const rawCredEnd = (skipData.credits.end !== undefined && skipData.credits.end !== null) ? skipData.credits.end : dur;
+    const credEnd = Math.max(credStart + 1, Math.min(dur, rawCredEnd));
+
+    if (credStart > curTime) {
+      chapters.push({
+        start: curTime,
+        end: credStart,
+        title: 'Episode'
+      });
+    }
+
+    chapters.push({
+      start: credStart,
+      end: credEnd,
+      title: 'Credits'
+    });
+    curTime = credEnd;
+  }
+
+  // 4. Remainder / Post-Credits / Preview
+  if (curTime < dur - 0.5) {
+    const isEndingOrCreditsPresent = chapters.some((c) => c.title === 'Ending' || c.title === 'Credits');
     chapters.push({
       start: curTime,
       end: dur,
-      title: isEndingPresent ? 'Preview' : 'Episode'
+      title: isEndingOrCreditsPresent ? 'Preview' : 'Episode'
     });
   }
 
@@ -330,228 +462,76 @@ function generateFfmetadataText(chapters, title = '') {
 }
 
 /**
- * Embed chapter metadata into an existing media file via FFmpeg stream-copy (-c copy)
- * Fast (~0.2s), lossless, and preserves all audio/video/subtitles and faststart.
- * Features resilient backup staging, safe rollback, and guaranteed temp file cleanup.
+ * Autocorrect / autofill raw timestamp input into normalized MM:SS or HH:MM:SS format
+ * Examples:
+ *  - "1" -> "00:01"
+ *  - "45" -> "00:45"
+ *  - "130" -> "01:30"
+ *  - "1830" -> "18:30"
+ *  - "18.30" -> "18:30"
+ *  - "11830" -> "01:18:30"
+ *  - "1:30" -> "01:30"
  */
-async function embedChaptersIntoFile(filePath, chapters, title = '', ffmpegPath = null) {
-  try {
-    await fs.promises.access(filePath, fs.constants.F_OK);
-  } catch {
-    throw new Error(`Target media file not found: ${filePath}`);
+function formatTimecodeAutocorrect(raw) {
+  if (raw === null || raw === undefined) return '';
+  let str = String(raw).trim();
+  if (!str) return '';
+
+  // If user used dot or comma as separator (e.g. "18.30" or "1.30"), normalize to ":"
+  if (/^\d+[.,]\d+([.,]\d+)?$/.test(str)) {
+    str = str.replace(/[.,]/g, ':');
   }
 
-  const ffmpeg = ffmpegPath || require('./media-resolver').FFMPEG_PATH;
-  if (!ffmpeg) {
-    throw new Error('Bundled FFmpeg executable could not be resolved.');
-  }
-  try {
-    await fs.promises.access(ffmpeg, fs.constants.F_OK);
-  } catch {
-    throw new Error('Bundled FFmpeg executable could not be resolved.');
-  }
-
-  const metaText = generateFfmetadataText(chapters, title);
-  const tempMetaPath = path.join(os.tmpdir(), `copycat_meta_${Date.now()}_${Math.random().toString(36).slice(2, 7)}.txt`);
-  const tempOutPath = path.join(path.dirname(filePath), `copycat_tmp_tagged_${Date.now()}_${path.basename(filePath)}`);
-  let backupPath = null;
-
-  const cleanupArtifacts = async () => {
-    try {
-      if (tempMetaPath) await fs.promises.unlink(tempMetaPath).catch(() => {});
-    } catch {}
-    try {
-      if (tempOutPath) await fs.promises.unlink(tempOutPath).catch(() => {});
-    } catch {}
-    try {
-      if (backupPath) await fs.promises.unlink(backupPath).catch(() => {});
-    } catch {}
-  };
-
-  await fs.promises.writeFile(tempMetaPath, metaText, 'utf8');
-
-  const args = [
-    '-y', '-hide_banner', '-loglevel', 'error',
-    '-i', filePath,
-    '-i', tempMetaPath,
-    '-map', '0',
-    '-map_metadata', '0',
-    '-map_chapters', '1',
-    '-c', 'copy',
-    '-movflags', '+faststart',
-    tempOutPath
-  ];
-
-  try {
-    await new Promise((resolve, reject) => {
-      const child = spawn(ffmpeg, args, {
-        windowsHide: true,
-        stdio: ['ignore', 'ignore', 'pipe']
-      });
-
-      let errText = '';
-      child.stderr.on('data', (d) => { errText += d.toString(); });
-
-      child.on('error', (err) => {
-        reject(err);
-      });
-
-      child.on('close', async (code) => {
-        if (code === 0 && fs.existsSync(tempOutPath)) {
-          try {
-            const stat = await fs.promises.stat(tempOutPath);
-            if (stat.size < 1024) {
-              return reject(new Error('Embedded output file is empty or corrupted. Original file preserved.'));
-            }
-
-            // Resilient file replacement with safe rollback on Windows NTFS
-            backupPath = path.join(path.dirname(filePath), `.copycat_bak_${Date.now()}_${path.basename(filePath)}`);
-            let replaced = false;
-
-            try {
-              // Stage 1: Safely rename original file to temporary backup
-              await fs.promises.rename(filePath, backupPath);
-            } catch (bkErr) {
-              // Fallback: If renaming original directly threw (e.g. active read lock), try atomic copy
-              try {
-                await fs.promises.copyFile(tempOutPath, filePath);
-                replaced = true;
-              } catch (copyErr) {
-                return reject(new Error(`Could not access or replace target media file: ${copyErr.message}`));
-              }
-            }
-
-            if (!replaced) {
-              // Stage 2: Move the new chapter-tagged file to target filePath
-              try {
-                await fs.promises.rename(tempOutPath, filePath);
-                // Stage 3: Successfully placed! Clean up backup
-                try {
-                  if (backupPath && fs.existsSync(backupPath)) await fs.promises.unlink(backupPath);
-                  backupPath = null;
-                } catch {}
-                replaced = true;
-              } catch (mvErr) {
-                // Rollback: Restore original from backup to prevent any data loss!
-                try {
-                  if (fs.existsSync(backupPath)) {
-                    await fs.promises.rename(backupPath, filePath);
-                  }
-                } catch (restoreErr) {
-                  try {
-                    await fs.promises.copyFile(backupPath, filePath);
-                    await fs.promises.unlink(backupPath);
-                    backupPath = null;
-                  } catch {}
-                }
-                return reject(new Error(`Failed to place chapter-tagged file: ${mvErr.message}`));
-              }
-            }
-
-            logger.info(`Successfully embedded ${chapters.length} anime chapters into: ${filePath}`);
-            resolve({ success: true, chapters });
-          } catch (swapErr) {
-            reject(new Error(`Chapter swap error: ${swapErr.message}`));
-          }
-        } else {
-          reject(new Error(errText.trim() || `FFmpeg chapter embed exited with code ${code}`));
-        }
-      });
-    });
-
-    return { success: true, chapters };
-  } finally {
-    await cleanupArtifacts();
-  }
-}
-
-/**
- * Asynchronously probe media file duration via ffprobe without blocking the main event loop
- */
-function probeDurationAsync(filePath) {
-  return new Promise((resolve) => {
-    try {
-      const { FFPROBE_PATH } = require('./media-resolver');
-      if (!FFPROBE_PATH) return resolve(0);
-      fs.promises.access(FFPROBE_PATH, fs.constants.F_OK)
-        .then(() => {
-          const child = spawn(FFPROBE_PATH, [
-            '-v', 'quiet', '-print_format', 'json', '-show_format', filePath
-          ], { windowsHide: true });
-          let out = '';
-          child.stdout.on('data', (d) => { out += d.toString(); });
-          child.on('close', (code) => {
-            if (code === 0 && out.trim()) {
-              try {
-                const probeJson = JSON.parse(out);
-                const dVal = parseFloat(probeJson.format?.duration || 0);
-                return resolve(dVal || 0);
-              } catch {}
-            }
-            resolve(0);
-          });
-          child.on('error', () => resolve(0));
-        })
-        .catch(() => resolve(0));
-    } catch {
-      resolve(0);
+  // Case A: Input contains colons (e.g. "1:30", "18:30", "1:5", "1:15:30")
+  if (str.includes(':')) {
+    const parts = str.split(':').map((p) => p.trim());
+    if (parts.length === 2) {
+      const m = parseInt(parts[0], 10) || 0;
+      const s = parseInt(parts[1], 10) || 0;
+      return `${String(m).padStart(2, '0')}:${String(s).padStart(2, '0')}`;
     }
-  });
-}
-
-/**
- * Master automated handler:
- * Resolves anime title + episode number, queries MAL & AniSkip, and bakes chapters into the file.
- * Returns { success: boolean, chapters: Array, animeTitle: string, episode: number }
- */
-async function autoTagAnimeFile(filePath, rawTitle = '', durationSec = 0) {
-  const fallbackTitle = rawTitle || path.basename(filePath);
-  const parsed = parseAnimeTitleAndEpisode(fallbackTitle);
-
-  if (!parsed) {
-    logger.debug(`File does not match anime episode naming pattern: "${fallbackTitle}"`);
-    return { success: false, reason: 'not_anime_pattern' };
+    if (parts.length === 3) {
+      const h = parseInt(parts[0], 10) || 0;
+      const m = parseInt(parts[1], 10) || 0;
+      const s = parseInt(parts[2], 10) || 0;
+      return `${String(h).padStart(2, '0')}:${String(m).padStart(2, '0')}:${String(s).padStart(2, '0')}`;
+    }
   }
 
-  logger.info(`Detected anime: "${parsed.title}" Episode ${parsed.episode}`);
+  // Case B: Pure digits without colon
+  const digits = str.replace(/\D/g, '');
+  if (!digits) return '';
 
-  // 1. Resolve MyAnimeList ID
-  const malId = await resolveMalId(parsed.title);
-  if (!malId) {
-    logger.info(`No MyAnimeList match found for anime: "${parsed.title}"`);
-    return { success: false, reason: 'no_mal_id' };
+  if (digits.length <= 2) {
+    const s = parseInt(digits, 10);
+    if (s < 60) {
+      return `00:${String(s).padStart(2, '0')}`;
+    } else {
+      const m = Math.floor(s / 60);
+      const rem = s % 60;
+      return `${String(m).padStart(2, '0')}:${String(rem).padStart(2, '0')}`;
+    }
+  } else if (digits.length === 3) {
+    const m = parseInt(digits.slice(0, 1), 10);
+    const s = parseInt(digits.slice(1), 10);
+    return `${String(m).padStart(2, '0')}:${String(s).padStart(2, '0')}`;
+  } else if (digits.length === 4) {
+    const m = parseInt(digits.slice(0, 2), 10);
+    const s = parseInt(digits.slice(2), 10);
+    return `${String(m).padStart(2, '0')}:${String(s).padStart(2, '0')}`;
+  } else if (digits.length === 5) {
+    const h = parseInt(digits.slice(0, 1), 10);
+    const m = parseInt(digits.slice(1, 3), 10);
+    const s = parseInt(digits.slice(3), 10);
+    return `${String(h).padStart(2, '0')}:${String(m).padStart(2, '0')}:${String(s).padStart(2, '0')}`;
+  } else if (digits.length >= 6) {
+    const h = parseInt(digits.slice(0, 2), 10);
+    const m = parseInt(digits.slice(2, 4), 10);
+    const s = parseInt(digits.slice(4, 6), 10);
+    return `${String(h).padStart(2, '0')}:${String(m).padStart(2, '0')}:${String(s).padStart(2, '0')}`;
   }
 
-  // 2. Fetch duration asynchronously if not provided (non-blocking)
-  let dur = durationSec;
-  if (!dur || dur <= 0) {
-    dur = await probeDurationAsync(filePath);
-  }
-  if (!dur || dur <= 0) dur = 1420;
-
-  // 3. Query AniSkip
-  const skipData = await fetchAnimeSkipTimes(malId, parsed.episode, dur);
-  if (!skipData || (!skipData.op && !skipData.ed)) {
-    logger.info(`No community skip times found on AniSkip for "${parsed.title}" ep ${parsed.episode}`);
-    return { success: false, reason: 'no_skip_times', malId };
-  }
-
-  // 4. Build contiguous chapters
-  const chapters = buildContiguousChapters(skipData, dur);
-  if (chapters.length === 0) {
-    return { success: false, reason: 'empty_chapters' };
-  }
-
-  // 5. Bake chapters into media file
-  await embedChaptersIntoFile(filePath, chapters, parsed.title);
-
-  return {
-    success: true,
-    animeTitle: parsed.title,
-    episode: parsed.episode,
-    malId,
-    chapters
-  };
+  return str;
 }
 
 module.exports = {
@@ -560,6 +540,6 @@ module.exports = {
   fetchAnimeSkipTimes,
   buildContiguousChapters,
   generateFfmetadataText,
-  embedChaptersIntoFile,
-  autoTagAnimeFile
+  formatTimecodeAutocorrect,
+  fetchAnimeShowMetadata
 };
