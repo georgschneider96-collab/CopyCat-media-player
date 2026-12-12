@@ -5,14 +5,12 @@
 (() => {
   'use strict';
 
+  // Shared helpers (src/renderer-helpers.js): loaded before this file in the renderer, required in Node tests.
+  const SHARED = (typeof window !== 'undefined' && window.CopyCatHelpers)
+    || (typeof require === 'function' ? require('./renderer-helpers') : {});
+
   function escapeHtml(str) {
-    if (str === null || str === undefined) return '';
-    return String(str)
-      .replace(/&/g, '&amp;')
-      .replace(/</g, '&lt;')
-      .replace(/>/g, '&gt;')
-      .replace(/"/g, '&quot;')
-      .replace(/'/g, '&#039;');
+    return SHARED.escapeHtml(str);
   }
 
   function formatBitrate(bps) {
@@ -46,18 +44,7 @@
   }
 
   function formatTime(sec) {
-    if (!Number.isFinite(sec) || sec < 0) return '0:00';
-    const s = Math.floor(sec);
-    const m = Math.floor(s / 60);
-    const h = Math.floor(m / 60);
-    const remSec = s % 60;
-    const remMin = m % 60;
-    const secStr = remSec < 10 ? '0' + remSec : String(remSec);
-    if (h > 0) {
-      const minStr = remMin < 10 ? '0' + remMin : String(remMin);
-      return `${h}:${minStr}:${secStr}`;
-    }
-    return `${remMin}:${secStr}`;
+    return SHARED.formatTimeCompact(sec);
   }
 
   /**

@@ -60,7 +60,6 @@ const copycatApi = {
   hasDesktopShortcut: () => ipcRenderer.invoke('shortcut:hasDesktop'),
   createDesktopShortcut: () => ipcRenderer.invoke('shortcut:createDesktop'),
   setDefaultPlayer: () => ipcRenderer.invoke('app:setDefaultPlayer'),
-  installAiIntegration: () => ipcRenderer.invoke('app:installAiIntegration'),
   openDefaultAppsSettings: () => ipcRenderer.invoke('app:openDefaultAppsSettings'),
   addRecentDocument: (filePath) => ipcRenderer.invoke('app:addRecentDocument', filePath),
 
@@ -106,4 +105,3 @@ const copycatApi = {
 };
 
 contextBridge.exposeInMainWorld('copycat', copycatApi);
-contextBridge.exposeInMainWorld('vlcopycat', copycatApi);

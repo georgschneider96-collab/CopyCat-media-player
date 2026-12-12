@@ -5,14 +5,12 @@
 (() => {
   'use strict';
 
+  // Shared helpers (src/renderer-helpers.js): loaded before this file in the renderer, required in Node tests.
+  const SHARED = (typeof window !== 'undefined' && window.CopyCatHelpers)
+    || (typeof require === 'function' ? require('./renderer-helpers') : {});
+
   function escapeHtml(str) {
-    if (str === null || str === undefined) return '';
-    return String(str)
-      .replace(/&/g, '&amp;')
-      .replace(/</g, '&lt;')
-      .replace(/>/g, '&gt;')
-      .replace(/"/g, '&quot;')
-      .replace(/'/g, '&#039;');
+    return SHARED.escapeHtml(str);
   }
 
   function pathsMatch(a, b) {

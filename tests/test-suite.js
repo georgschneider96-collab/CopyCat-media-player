@@ -67,12 +67,12 @@ async function runAll() {
     'src/main/stream-manager.js',
     'src/main/stream-sniffer.js',
     'src/main/sniffers/base-sniffer.js',
-    'src/main/sniffers/miruro-sniffer.js',
     'src/main/sniffers/videa-sniffer.js',
     'src/main/sniffers/generic-sniffer.js',
     'src/main/stream-resolver.js',
     'src/main/anime-skip-resolver.js',
     'src/main/server.js',
+    'src/main/media-token.js',
     'src/main/session.js',
     'src/main/updater.js'
   ];
@@ -236,8 +236,11 @@ async function runAll() {
   const { formatBytes } = require(path.join(projectRoot, 'src/main/stream-resolver'));
 
   runTest('toMediaUrl canonical Chromium encoding without lossy replacements', () => {
-    const url = toMediaUrl('C:\\Videos\\Movie + Special [2026] #1.mp4');
-    assert(url.startsWith('media:///C:/'), 'Must use media:/// protocol');
+    const isWin = process.platform === 'win32';
+    const sample = isWin ? 'C:\\Videos\\Movie + Special [2026] #1.mp4' : '/videos/Movie + Special [2026] #1.mp4';
+    const url = toMediaUrl(sample);
+    assert(url.startsWith(isWin ? 'media:///C:/' : 'media:///videos/'), 'Must use media:/// protocol');
+    assert(url.includes('%23') && url.includes('%20'), 'Must percent-encode # and spaces losslessly');
     assert(!url.includes('\\'), 'No backslashes allowed');
   });
 
@@ -310,8 +313,8 @@ async function runAll() {
       'https://example.com/stream.m3u8'
     );
     assert.strictEqual(
-      extractUrl('Check out this link: https://miruro.tv/watch/series at 1080p'),
-      'https://miruro.tv/watch/series'
+      extractUrl('Check out this link: https://example.com/watch/series at 1080p'),
+      'https://example.com/watch/series'
     );
     assert.strictEqual(extractUrl('not a url'), null);
   });
@@ -421,7 +424,7 @@ async function runAll() {
     assert.strictEqual(nullRes.status, 403);
   });
 
-  runTest('handleMediaProtocolRequest end-to-end handler returns HTTP 403 Response for unauthorized requests', async () => {
+  await runAsyncTest('handleMediaProtocolRequest end-to-end handler returns HTTP 403 Response for unauthorized requests', async () => {
     // 1. Non-media file
     const resExe = await handleMediaProtocolRequest({ url: 'media:///C:/test/malicious.exe' });
     assert.strictEqual(resExe.status, 403, 'Must return HTTP 403 for .exe');
@@ -494,7 +497,7 @@ async function runAll() {
   console.log('\n--- 4. HTTP API Security, Origin Verification & Command Registry ---');
   const { startAiControlServer, CommandRegistry, createDefaultCommandRegistry } = require(path.join(projectRoot, 'src/main/server'));
 
-  runTest('CommandRegistry validates actions, parameters, and payload schemas', async () => {
+  await runAsyncTest('CommandRegistry validates actions, parameters, and payload schemas', async () => {
     const reg = createDefaultCommandRegistry();
     assert(reg.has('play'), 'Must support play command');
     assert(reg.has('pause'), 'Must support pause command');
@@ -649,9 +652,33 @@ async function runAll() {
     assert(json.error.includes('Malformed request URL'));
   });
 
+  const { getMediaToken } = require(path.join(projectRoot, 'src/main/media-token'));
+
   await runAsyncTest('Allow Sec-Fetch-Site: cross-site for internal media stream routes from Electron renderer', async () => {
-    const res = await fetch(`http://127.0.0.1:${testPort}/api/stream?path=test.mp4`, {
+    const res = await fetch(`http://127.0.0.1:${testPort}/api/stream?path=test.mp4&token=${getMediaToken()}`, {
       headers: { 'sec-fetch-site': 'cross-site' }
+    });
+    assert.strictEqual(res.status, 200);
+  });
+
+  await runAsyncTest('Media routes reject requests without the per-session media token (403)', async () => {
+    for (const route of ['/api/stream?path=test.mp4', '/api/thumb?path=test.mp4&t=0', '/api/thumb?path=test.mp4&t=0&token=wrong']) {
+      const res = await rawHttpRequest({
+        hostname: '127.0.0.1',
+        port: testPort,
+        path: route,
+        headers: { Host: `127.0.0.1:${testPort}`, Origin: 'null', 'Sec-Fetch-Site': 'cross-site' }
+      });
+      assert.strictEqual(res.status, 403, `Must block ${route} without a valid token`);
+    }
+  });
+
+  await runAsyncTest('Media routes accept null-origin renderer requests that carry the token', async () => {
+    const res = await rawHttpRequest({
+      hostname: '127.0.0.1',
+      port: testPort,
+      path: `/api/thumb?path=test.mp4&t=0&token=${getMediaToken()}`,
+      headers: { Host: `127.0.0.1:${testPort}`, Origin: 'null', 'Sec-Fetch-Site': 'cross-site' }
     });
     assert.strictEqual(res.status, 200);
   });
@@ -1257,7 +1284,7 @@ async function runAll() {
     assert.strictEqual(qEp.num, 5);
     assert.strictEqual(qEp.padLength, 2);
 
-    const slugEp = parseEpisodeFromUrl('https://www.miruro.cx/watch/chuunibyou-episode-1');
+    const slugEp = parseEpisodeFromUrl('https://video.example.com/watch/chuunibyou-episode-1');
     assert(slugEp, 'Slug episode must match');
     assert.strictEqual(slugEp.num, 1);
     assert.strictEqual(slugEp.padLength, 1);
@@ -1270,8 +1297,8 @@ async function runAll() {
 
   runTest('incrementEpisodeUrl increments numbers and preserves zero-padding', () => {
     assert.strictEqual(
-      incrementEpisodeUrl('https://www.miruro.cx/watch/chuunibyou-episode-1', 1),
-      'https://www.miruro.cx/watch/chuunibyou-episode-2'
+      incrementEpisodeUrl('https://video.example.com/watch/chuunibyou-episode-1', 1),
+      'https://video.example.com/watch/chuunibyou-episode-2'
     );
     assert.strictEqual(
       incrementEpisodeUrl('https://example.com/watch?id=123&ep=09', 1),
@@ -1285,8 +1312,8 @@ async function runAll() {
 
   runTest('replaceEpisodeInUrl targets arbitrary episode number with proper padding', () => {
     assert.strictEqual(
-      replaceEpisodeInUrl('https://www.miruro.cx/watch/show-episode-01', 12),
-      'https://www.miruro.cx/watch/show-episode-12'
+      replaceEpisodeInUrl('https://video.example.com/watch/show-episode-01', 12),
+      'https://video.example.com/watch/show-episode-12'
     );
     assert.strictEqual(
       replaceEpisodeInUrl('https://example.com/watch?ep=1', 8),
@@ -1296,7 +1323,7 @@ async function runAll() {
 
   runTest('extractSeriesTitleGuess derives clean series names from URLs and filenames', () => {
     assert.strictEqual(
-      extractSeriesTitleGuess('https://www.miruro.cx/watch/chuunibyou-demo-koi-ga-shitai-episode-1'),
+      extractSeriesTitleGuess('https://video.example.com/watch/chuunibyou-demo-koi-ga-shitai-episode-1'),
       'Chuunibyou Demo Koi Ga Shitai'
     );
     assert.strictEqual(
@@ -2499,7 +2526,7 @@ Dialogue: 0,0:00:10.00,0:00:12.50,Default,,0,0,0,,{\\i1}Italic text{\\i0} normal
 
     // Public Internet Hosts (must NOT be blocked)
     assert.strictEqual(isPrivateOrLoopbackHost('example.com'), false, 'example.com is public');
-    assert.strictEqual(isPrivateOrLoopbackHost('strm.cx'), false, 'strm.cx is public');
+    assert.strictEqual(isPrivateOrLoopbackHost('example.org'), false, 'example.org is public');
     assert.strictEqual(isPrivateOrLoopbackHost('videa.hu'), false, 'videa.hu is public');
     assert.strictEqual(isPrivateOrLoopbackHost('8.8.8.8'), false, '8.8.8.8 is public');
     assert.strictEqual(isPrivateOrLoopbackHost('1.1.1.1'), false, '1.1.1.1 is public');
@@ -2507,13 +2534,18 @@ Dialogue: 0,0:00:10.00,0:00:12.50,Default,,0,0,0,,{\\i1}Italic text{\\i0} normal
     assert.strictEqual(isPrivateOrLoopbackHost('192.169.1.1'), false, '192.169.1.1 is public');
   });
 
-  runTest('getSnifferStrategy routes Miruro & strm.cx URLs to MiruroSniffer', () => {
-    const s1 = getSnifferStrategy('https://www.miruro.cx/watch/series?ep=1');
-    const s2 = getSnifferStrategy('https://strm.cx/embed/video123');
-    const s3 = getSnifferStrategy('https://coralarch.coastowl.top/m/index.m3u8');
-    assert.strictEqual(s1.name, 'MiruroSniffer');
-    assert.strictEqual(s2.name, 'MiruroSniffer');
-    assert.strictEqual(s3.name, 'MiruroSniffer');
+  runTest('Sniffer has no site-specific header spoofing for miruro / strm.cx', () => {
+    assert(!SNIFFER_STRATEGIES.some((s) => /miruro/i.test(s.name)), 'MiruroSniffer must be gone');
+    assert(!fs.existsSync(path.join(projectRoot, 'src/main/sniffers/miruro-sniffer.js')));
+    const files = ['main.js', 'src/main/stream-sniffer.js', 'src/main/sniffers/base-sniffer.js', 'src/main/stream-manager.js', 'src/main/stream-resolver.js'];
+    for (const f of files) {
+      const src = fs.readFileSync(path.join(projectRoot, f), 'utf8');
+      assert(!/strm\.cx|miruro|coastowl|frostheron/i.test(src), `${f} must not reference miruro / strm.cx`);
+    }
+    // Unknown CDNs get their own origin as Referer, never a borrowed one
+    const h = getRequiredHeadersForUrl('https://cdn.unknown-host.example/m/index.m3u8');
+    assert.strictEqual(h.Referer, 'https://cdn.unknown-host.example');
+    assert.strictEqual(getSnifferStrategy('https://strm.cx/embed/video123').name, 'GenericSniffer');
   });
 
   runTest('getSnifferStrategy routes Hungarian anime hosts to VideaSniffer', () => {
@@ -2659,7 +2691,7 @@ Dialogue: 0,0:00:10.00,0:00:12.50,Default,,0,0,0,,{\\i1}Italic text{\\i0} normal
     assert.doesNotThrow(() => terminateProcessTree(mockProcTree));
   });
 
-  runTest('StreamResolver edge cases: empty manifest handling, input URL validation, and redirect security', async () => {
+  await runAsyncTest('StreamResolver edge cases: empty manifest handling, input URL validation, and redirect security', async () => {
     // 1. Falsy and empty manifest handling
     const empty1 = resolver.resolveHlsManifest(null);
     assert(empty1 && typeof empty1 === 'object');
@@ -2820,7 +2852,7 @@ Dialogue: 0,0:00:10.00,0:00:12.50,Default,,0,0,0,,{\\i1}Italic text{\\i0} normal
     assert(ffmetadata.includes('title=Credits'));
   });
 
-  runTest('Renderer playback lifecycle & idle cleanup contract', async () => {
+  await runAsyncTest('Renderer playback lifecycle & idle cleanup contract', async () => {
     // 1. Idle reset lifecycle contract
     let hlsDestroyed = false;
     let streamStopped = false;
@@ -2896,7 +2928,9 @@ Dialogue: 0,0:00:10.00,0:00:12.50,Default,,0,0,0,,{\\i1}Italic text{\\i0} normal
     const appSource = fs.readFileSync(path.join(projectRoot, 'src/app.js'), 'utf8');
 
     assert(htmlSource.includes('id="sw-aniskip-enabled"'), 'Settings UI must include #sw-aniskip-enabled toggle switch');
-    assert(appSource.includes('aniSkipEnabled: true'), 'state must default aniSkipEnabled to true');
+    assert(/aniSkipEnabled: false,/.test(appSource), 'state must default aniSkipEnabled to false (opt-in online lookup)');
+    const resetFn = appSource.slice(appSource.indexOf('async function resetAllSettingsToDefault('), appSource.indexOf('async function resetAllSettingsToDefault(') + 6000);
+    assert(/state\.aniSkipEnabled = false;/.test(resetFn) && !/state\.aniSkipEnabled = true;/.test(resetFn), 'Reset All Settings must turn AniSkip off as well');
     assert(appSource.includes("swAniSkipEnabled: $('sw-aniskip-enabled')"), 'DOM map must wire swAniSkipEnabled');
     assert(appSource.includes('aniSkipEnabled: state.aniSkipEnabled'), 'savePreferences must persist aniSkipEnabled');
     assert(appSource.includes("typeof d.aniSkipEnabled === 'boolean'"), 'loadPreferences must restore aniSkipEnabled');
@@ -3105,6 +3139,230 @@ Dialogue: 0,0:00:10.00,0:00:12.50,Default,,0,0,0,,{\\i1}Italic text{\\i0} normal
     assert(!appSource.includes('${state.subTrackLanguage} (Original)'), 'syncSubtitleTracksDropdown must never append (Original) to subtitle labels');
     assert(appSource.includes('if (!track || track.isForced) return;'), 'selectEmbeddedSubtitleTrack must refuse forced tracks');
     assert(appSource.includes('None (Off)'), 'Inserts-only dropdown state must show None (Off)');
+  });
+
+  runTest('Queue drawer binds onRemoveQueueItem, onPlayQueueItem, and onToggleWatched callbacks cleanly', () => {
+    const appSource = fs.readFileSync(path.join(projectRoot, 'src/app.js'), 'utf8');
+    const drawerQueue = require(path.join(projectRoot, 'src/drawer-queue'));
+
+    // Verify app.js passes canonical callback names to DRAWER_QUEUE.renderRightDrawer
+    const renderBlockStart = appSource.indexOf('DRAWER_QUEUE.renderRightDrawer({');
+    assert(renderBlockStart !== -1, 'app.js must call DRAWER_QUEUE.renderRightDrawer');
+    const renderBlock = appSource.slice(renderBlockStart, renderBlockStart + 800);
+    assert(renderBlock.includes('onRemoveQueueItem: removeQueueItem'), 'renderRightDrawer must pass onRemoveQueueItem');
+    assert(renderBlock.includes('onPlayQueueItem: loadQueueItemAtIndex'), 'renderRightDrawer must pass onPlayQueueItem');
+    assert(renderBlock.includes('onToggleWatched: toggleWatchedQueuePath'), 'renderRightDrawer must pass onToggleWatched');
+
+    // Mock minimal DOM to exercise clicking the × remove button & watched toggle inside drawer-queue.js
+    const makeEl = (tag) => {
+      const listeners = {};
+      return {
+        tagName: tag,
+        className: '',
+        textContent: '',
+        innerHTML: '',
+        title: '',
+        type: '',
+        style: {},
+        children: [],
+        classList: {
+          toggle() {},
+          contains() { return false; },
+          add() {},
+          remove() {}
+        },
+        appendChild(child) {
+          if (child && child.tagName === '#fragment') {
+            this.children.push(...child.children);
+          } else {
+            this.children.push(child);
+          }
+          return child;
+        },
+        addEventListener(type, fn) {
+          listeners[type] = listeners[type] || [];
+          listeners[type].push(fn);
+        },
+        dispatch(type, evt = { stopPropagation() {}, preventDefault() {} }) {
+          for (const fn of (listeners[type] || [])) fn(evt);
+        }
+      };
+    };
+
+    const prevDocument = global.document;
+    global.document = {
+      createElement: (tag) => makeEl(tag),
+      createDocumentFragment: () => makeEl('#fragment')
+    };
+
+    try {
+      const drawerBody = makeEl('div');
+      const removedIndices = [];
+      const toggledPaths = [];
+      const playedCalls = [];
+
+      drawerQueue.renderRightDrawer({
+        elements: { drawerBody },
+        state: {
+          drawerTab: 'queue',
+          playbackSource: 'folder',
+          queueIndex: -1,
+          queuedNextIndex: -1,
+          watchedQueuePaths: [],
+          queue: [
+            { name: 'Ep 01.mp4', title: 'Ep 01', filePath: 'C:\\Videos\\Ep 01.mp4' },
+            { name: 'Ep 02.mp4', title: 'Ep 02', filePath: 'C:\\Videos\\Ep 02.mp4' }
+          ]
+        },
+        getCurrentItem: () => ({ filePath: 'C:\\Videos\\Other.mp4' }),
+        onRemoveQueueItem: (idx) => removedIndices.push(idx),
+        onToggleWatched: (fp) => toggledPaths.push(fp),
+        onPlayQueueItem: (idx, autoPlay) => playedCalls.push({ idx, autoPlay })
+      });
+
+      const findButtons = (node, out = []) => {
+        if (!node) return out;
+        if (node.tagName === 'button') out.push(node);
+        for (const c of (node.children || [])) findButtons(c, out);
+        return out;
+      };
+
+      const buttons = findButtons(drawerBody);
+      const removeBtns = buttons.filter((b) => b.title === 'Remove from Queue');
+      assert.strictEqual(removeBtns.length, 2, 'Must render one Remove button per queued episode');
+
+      removeBtns[1].dispatch('click');
+      assert.deepStrictEqual(removedIndices, [1], 'Clicking Remove button must invoke onRemoveQueueItem(idx)');
+
+      const watchedBtns = buttons.filter((b) => (b.className || '').includes('queue-watched-badge'));
+      assert.strictEqual(watchedBtns.length, 2, 'Must render watched toggle buttons');
+      watchedBtns[0].dispatch('click');
+      assert.deepStrictEqual(toggledPaths, ['C:\\Videos\\Ep 01.mp4'], 'Clicking watched badge must invoke onToggleWatched');
+
+      const playQueueBtn = buttons.find((b) => b.textContent === 'Play Queue');
+      assert(playQueueBtn, 'Must render Play Queue button when playing from folder');
+      playQueueBtn.dispatch('click');
+      assert.deepStrictEqual(playedCalls, [{ idx: 0, autoPlay: true }], 'Clicking Play Queue must invoke onPlayQueueItem');
+    } finally {
+      if (prevDocument === undefined) delete global.document;
+      else global.document = prevDocument;
+    }
+  });
+
+  // Test Group: Cleanup & Hardening (2026-12)
+  console.log('\n--- Cleanup & Hardening Regression Tests ---');
+
+  runTest('StreamManager only feeds real media files outside sensitive folders to FFmpeg', () => {
+    const { isAllowedLocalMediaPath } = require(path.join(projectRoot, 'src/main/stream-manager'));
+    const home = os.homedir();
+    assert.strictEqual(isAllowedLocalMediaPath(path.join(home, 'Videos', 'movie.mkv')), true);
+    assert.strictEqual(isAllowedLocalMediaPath(path.join(home, 'Pictures', 'photo.jpg')), false, 'images are not media');
+    assert.strictEqual(isAllowedLocalMediaPath(path.join(home, 'notes.txt')), false, 'text files are not media');
+    assert.strictEqual(isAllowedLocalMediaPath(path.join(home, '.ssh', 'key.mp4')), false, 'credential folders are blocked');
+    assert.strictEqual(isAllowedLocalMediaPath('movie.mp4\n'), false, 'control characters are blocked');
+  });
+
+  runTest('Updater sanitizes asset file names and only trusts the project release URLs', () => {
+    const { sanitizeAssetFileName, isTrustedReleaseUrl, GITHUB_REPO } = require(path.join(projectRoot, 'src/main/updater'));
+    for (const evil of ['../../evil.exe', '..\\..\\Startup\\evil.exe', 'C:\\Windows\\evil.exe']) {
+      const clean = sanitizeAssetFileName(evil);
+      assert(!clean.includes('/') && !clean.includes('\\') && !clean.startsWith('..'), `must not keep folders: ${clean}`);
+    }
+    assert.strictEqual(sanitizeAssetFileName('CopyCat Setup 1.5.0.exe'), 'CopyCat Setup 1.5.0.exe');
+    assert.strictEqual(sanitizeAssetFileName(''), 'CopyCat-Update-Setup.exe');
+    assert.strictEqual(isTrustedReleaseUrl(`https://github.com/${GITHUB_REPO}/releases/download/v1.5.0/Setup.exe`), true);
+    assert.strictEqual(isTrustedReleaseUrl('https://evil.example/Setup.exe'), false);
+    assert.strictEqual(isTrustedReleaseUrl(`https://github.com/someone-else/repo/releases/download/v1/Setup.exe`), false);
+  });
+
+  await runAsyncTest('Updater ignores download details sent by the renderer', async () => {
+    const updater = require(path.join(projectRoot, 'src/main/updater'));
+    const sent = [];
+    const fakeWin = { isDestroyed: () => false, webContents: { send: (ch, data) => sent.push({ ch, data }) } };
+    // No update check has succeeded in this process, so a renderer-supplied asset must not be used.
+    let checked = false;
+    const result = await updater.downloadAndInstallUpdate({
+      name: 'evil.exe',
+      downloadUrl: 'https://evil.example/evil.exe',
+      sha256: 'a'.repeat(64)
+    }, fakeWin, { check: async () => { checked = true; return { ok: false }; } });
+    assert.strictEqual(checked, true, 'must look up the asset itself');
+    assert.strictEqual(result.ok, false, 'must refuse a renderer-supplied asset');
+    assert(sent.some((m) => m.ch === 'updater:error'), 'renderer gets an error message');
+  });
+
+  runTest('Control API registers every command the player handles (incl. restoreSession) and clamps speed to 2.0', () => {
+    const { createDefaultCommandRegistry } = require(path.join(projectRoot, 'src/main/server'));
+    const reg = createDefaultCommandRegistry();
+    const appSource = fs.readFileSync(path.join(projectRoot, 'src/app.js'), 'utf8');
+    const start = appSource.indexOf('function handleAiCommand(');
+    const body = appSource.slice(start, appSource.indexOf('\n  }\n', start) > 0 ? appSource.indexOf('\n  function ', start + 30) : start + 20000);
+    const handled = [...body.matchAll(/case '([a-zA-Z]+)'/g)].map((m) => m[1]);
+    assert(handled.length > 20, 'should find the renderer command switch');
+    for (const action of handled) {
+      assert(reg.has(action), `server must register renderer command "${action}"`);
+    }
+    const payload = { value: 3.5 };
+    reg.get('speed').validate(payload);
+    assert.strictEqual(payload.value, 2.0);
+  });
+
+  runTest('Renderer A/B loop command reads the point from "value"', () => {
+    const appSource = fs.readFileSync(path.join(projectRoot, 'src/app.js'), 'utf8');
+    assert(!appSource.includes("cmd.action === 'a'"), 'abLoop must not compare cmd.action (always "abLoop")');
+    assert(appSource.includes("String(cmd.value).toLowerCase() === 'a'"));
+  });
+
+  runTest('Renderer modules share one escapeHtml / formatTime implementation from renderer-helpers', () => {
+    const helpers = require(path.join(projectRoot, 'src/renderer-helpers'));
+    assert.strictEqual(helpers.escapeHtml('<a href="x">\'&'), '&lt;a href=&quot;x&quot;&gt;&#039;&amp;');
+    assert.strictEqual(helpers.escapeHtml(null), '');
+    assert.strictEqual(helpers.formatTime(85), '01:25');
+    assert.strictEqual(helpers.formatTime(85, true), '0:01:25');
+    assert.strictEqual(helpers.formatTime(3695), '1:01:35');
+    assert.strictEqual(helpers.formatTimeCompact(85), '1:25');
+    assert.strictEqual(helpers.formatTimeCompact(3600), '1:00:00');
+    assert.strictEqual(helpers.formatTimeCompact(NaN), '0:00');
+    for (const file of ['app.js', 'chapter-engine.js', 'drawer-queue.js', 'sidebar-details.js', 'sidebar-library.js']) {
+      const src = fs.readFileSync(path.join(projectRoot, 'src', file), 'utf8');
+      assert(!src.includes(".replace(/&/g, '&amp;')"), `${file} must not carry its own escapeHtml copy`);
+      assert(!/function formatTime\([^)]*\) \{\r?\n\s+if \(!Number\.isFinite/.test(src), `${file} must not carry its own formatTime copy`);
+    }
+  });
+
+  runTest('Sniffer blocks sub-frame navigations it cannot parse (fail closed)', () => {
+    const src = fs.readFileSync(path.join(projectRoot, 'src/main/sniffers/base-sniffer.js'), 'utf8');
+    const block = src.slice(src.indexOf("on('will-frame-navigate'"), src.indexOf('const triggerPlayInAllFrames'));
+    assert(block.length > 0, 'will-frame-navigate handler must exist');
+    assert(/catch \{[\s\S]*?event\.preventDefault\(\);[\s\S]*?\}/.test(block), 'catch branch must call event.preventDefault()');
+  });
+
+  runTest('Installer ships the license and third-party notices and only en-US/de Chromium locales', () => {
+    const pkg = JSON.parse(fs.readFileSync(path.join(projectRoot, 'package.json'), 'utf8'));
+    const extra = JSON.stringify(pkg.build.extraFiles || []);
+    for (const needed of ['LICENSE', 'THIRD_PARTY_NOTICES.md', 'licenses']) {
+      assert(extra.includes(needed), `extraFiles must include ${needed}`);
+    }
+    for (const f of ['THIRD_PARTY_NOTICES.md', 'licenses/FFmpeg-GPL-3.0.txt', 'licenses/Apache-2.0.txt', 'licenses/hls.js-LICENSE.txt']) {
+      assert(fs.existsSync(path.join(projectRoot, f)), `${f} must exist`);
+    }
+    assert.deepStrictEqual(pkg.build.electronLanguages, ['en-US', 'de']);
+  });
+
+  runTest('IPC fs:readSubtitle only reads subtitle files', () => {
+    const ipcSource = fs.readFileSync(path.join(projectRoot, 'src/main/ipc.js'), 'utf8');
+    const block = ipcSource.slice(ipcSource.indexOf("'fs:readSubtitle'"), ipcSource.indexOf("'fs:getQuickFolders'"));
+    assert(block.includes('SUB_EXTENSIONS'), 'readSubtitle must check the subtitle extension allowlist');
+    assert(block.includes('isSensitivePath'), 'readSubtitle must block sensitive folders');
+  });
+
+  runTest('Renderer CSP only allows the app\'s own scripts', () => {
+    const html = fs.readFileSync(path.join(projectRoot, 'src/index.html'), 'utf8');
+    const csp = (html.match(/Content-Security-Policy" content="([^"]+)"/) || [])[1] || '';
+    const scriptSrc = (csp.match(/script-src ([^;]+)/) || [])[1] || '';
+    assert(scriptSrc, 'CSP must define script-src');
+    assert(!/unsafe-inline|http:|https:/.test(scriptSrc), 'script-src must not allow inline or remote scripts');
+    assert(/object-src 'none'/.test(csp));
   });
 
   console.log('\n====================================================');

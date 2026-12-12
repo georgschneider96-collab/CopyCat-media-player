@@ -5,6 +5,10 @@
 (() => {
   'use strict';
 
+  // Shared helpers (src/renderer-helpers.js): loaded before this file in the renderer, required in Node tests.
+  const SHARED = (typeof window !== 'undefined' && window.CopyCatHelpers)
+    || (typeof require === 'function' ? require('./renderer-helpers') : {});
+
   let lastSkippedUndoRecord = null;
   let isSkipPromptVisible = false;
 
@@ -15,17 +19,7 @@
    * @returns {string}
    */
   function formatTime(sec, forceHours = false) {
-    if (!Number.isFinite(sec) || sec < 0) sec = 0;
-    const total = Math.floor(sec);
-    const hrs = Math.floor(total / 3600);
-    const mins = Math.floor((total % 3600) / 60);
-    const secs = total % 60;
-    const mm = String(mins).padStart(2, '0');
-    const ss = String(secs).padStart(2, '0');
-    if (hrs > 0 || forceHours) {
-      return `${hrs}:${mm}:${ss}`;
-    }
-    return `${mm}:${ss}`;
+    return SHARED.formatTime(sec, forceHours);
   }
 
   /**

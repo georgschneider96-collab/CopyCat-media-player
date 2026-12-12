@@ -182,20 +182,6 @@ if (!isSingleInstance) {
       handleMediaProtocolRequest(request, { fs, Readable, logger: mainLogger })
     );
 
-    // 4b. Stream Providers Header Rewriting (Bypasses anti-hotlink restrictions for providers like strm.cx/miruro/frostheron/coastowl/*.top)
-    const { getRequiredHeadersForUrl, isStrmCdnUrl } = require('./src/main/stream-sniffer');
-    session.defaultSession.webRequest.onBeforeSendHeaders((details, callback) => {
-      const u = details.url;
-      if (/^https?:\/\//i.test(u)) {
-        const reqHeaders = getRequiredHeadersForUrl(u);
-        if (isStrmCdnUrl(u) || reqHeaders.Referer === 'https://strm.cx/') {
-          details.requestHeaders['Referer'] = reqHeaders.Referer;
-          details.requestHeaders['Origin'] = reqHeaders.Origin;
-        }
-      }
-      callback({ cancel: false, requestHeaders: details.requestHeaders });
-    });
-
     // Scoped CORS headers on media & streaming resources so native hls.js MSE & Web Audio API work seamlessly
     const MEDIA_STREAM_REGEX = /\.(m3u8|mpd|ts|m4s|mp4|webm|aac|mp3|m4a|ogg|opus)(\?.*)?$/i;
     session.defaultSession.webRequest.onHeadersReceived((details, callback) => {

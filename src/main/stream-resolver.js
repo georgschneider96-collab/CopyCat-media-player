@@ -385,7 +385,9 @@ class StreamResolver {
         }
         parsed.durationSec = durSec;
         parsed.segmentCount = extinfs.length;
-      } catch {}
+      } catch (err) {
+        logger.debug('Could not read the HLS variant playlist for its duration:', err.message);
+      }
     }
     return parsed;
   }

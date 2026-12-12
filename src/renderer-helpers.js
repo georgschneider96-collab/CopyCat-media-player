@@ -214,7 +214,62 @@
     }).filter(Boolean);
   }
 
+  /**
+   * Escape text for safe insertion into HTML.
+   * @param {*} str
+   * @returns {string}
+   */
+  function escapeHtml(str) {
+    if (str === null || str === undefined) return '';
+    return String(str)
+      .replace(/&/g, '&amp;')
+      .replace(/</g, '&lt;')
+      .replace(/>/g, '&gt;')
+      .replace(/"/g, '&quot;')
+      .replace(/'/g, '&#039;');
+  }
+
+  /**
+   * Player clock format: "MM:SS", or "H:MM:SS" from one hour on (or when forceHours is set).
+   * @param {number} sec
+   * @param {boolean} [forceHours]
+   * @returns {string}
+   */
+  function formatTime(sec, forceHours = false) {
+    if (!Number.isFinite(sec) || sec < 0) sec = 0;
+    const total = Math.floor(sec);
+    const hrs = Math.floor(total / 3600);
+    const mins = Math.floor((total % 3600) / 60);
+    const secs = total % 60;
+    const mm = String(mins).padStart(2, '0');
+    const ss = String(secs).padStart(2, '0');
+    if (hrs > 0 || forceHours) {
+      return `${hrs}:${mm}:${ss}`;
+    }
+    return `${mm}:${ss}`;
+  }
+
+  /**
+   * Compact list format: "M:SS", or "H:MM:SS" from one hour on.
+   * @param {number} sec
+   * @returns {string}
+   */
+  function formatTimeCompact(sec) {
+    if (!Number.isFinite(sec) || sec < 0) return '0:00';
+    const s = Math.floor(sec);
+    const h = Math.floor(s / 3600);
+    const remMin = Math.floor((s % 3600) / 60);
+    const secStr = String(s % 60).padStart(2, '0');
+    if (h > 0) {
+      return `${h}:${String(remMin).padStart(2, '0')}:${secStr}`;
+    }
+    return `${remMin}:${secStr}`;
+  }
+
   const CopyCatHelpers = {
+    escapeHtml,
+    formatTime,
+    formatTimeCompact,
     naturalCompare,
     stripLanguageTags,
     formatDoubleDigitEpisode,
@@ -238,6 +293,5 @@
   // Browser global export
   if (typeof window !== 'undefined') {
     window.CopyCatHelpers = CopyCatHelpers;
-    window.VLC_HELPERS = CopyCatHelpers;
   }
 })();

@@ -105,7 +105,10 @@ namespace CopyCatLauncher
                 pCheck.WaitForExit(1000);
                 if (pCheck.ExitCode != 0)
                 {
-                    string createArgs = string.Format("/create /tn \"LaunchCopyCat\" /tr \"\\\"{0}\\\"\" /sc once /st 23:59 /f", exePath);
+                    // Start time 00:00 today is always in the past, so the task never fires on its own;
+                    // it only exists to be started on demand with "schtasks /run". (23:59 used to launch
+                    // the player by itself at 23:59 on the day the task was created.)
+                    string createArgs = string.Format("/create /tn \"LaunchCopyCat\" /tr \"\\\"{0}\\\"\" /sc once /st 00:00 /f", exePath);
                     ProcessStartInfo createPsi = new ProcessStartInfo("schtasks.exe", createArgs);
                     createPsi.WindowStyle = ProcessWindowStyle.Hidden;
                     createPsi.CreateNoWindow = true;

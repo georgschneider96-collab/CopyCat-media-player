@@ -9,6 +9,22 @@ const { getRequiredHeadersForUrl } = require('./stream-sniffer');
 const logger = createLogger('StreamManager');
 const MAX_THUMB_CACHE = 120;
 
+/**
+ * Local inputs for FFmpeg must be real media files outside sensitive folders.
+ * (Mirrors the media:/// protocol rules; FFmpeg would otherwise happily render
+ * images or even .txt files from anywhere on disk.)
+ */
+function isAllowedLocalMediaPath(filePath) {
+  try {
+    const { MEDIA_EXTENSIONS, isSensitivePath } = require('./media-resolver');
+    if (typeof filePath !== 'string' || /[\0\r\n]/.test(filePath)) return false;
+    const ext = require('path').extname(filePath).toLowerCase();
+    return MEDIA_EXTENSIONS.has(ext) && !isSensitivePath(filePath);
+  } catch {
+    return false;
+  }
+}
+
 class StreamProcessManager {
   constructor() {
     this.activeStreamProc = null;
@@ -138,6 +154,11 @@ class StreamProcessManager {
 
     const ffmpegPath = mediaService.getFfmpegPath();
     const isHttpUrl = /^https?:\/\//i.test(filePath);
+    if (!isHttpUrl && filePath && !isAllowedLocalMediaPath(filePath)) {
+      res.writeHead(403, { 'Content-Type': 'text/plain; charset=utf-8' });
+      res.end('Forbidden media source');
+      return;
+    }
     if (!ffmpegPath || !filePath || (!isHttpUrl && !fs.existsSync(filePath))) {
       res.writeHead(404, { 'Content-Type': 'text/plain; charset=utf-8' });
       res.end('Media file or FFmpeg binary not found');
@@ -146,7 +167,15 @@ class StreamProcessManager {
 
     this.killActiveStreamProc();
 
-    const canCopyVideo = !forceTranscode && (!vcodec || ['h264', 'avc1', 'mp4v'].includes(vcodec) || isHttpUrl);
+    // Stream-copy only codecs Chromium can decode from fragmented MP4. Remote streams used to be copied
+    // whatever their codec, which gave a black picture for HEVC; those are now transcoded like local files.
+    const copyableCodecs = ['h264', 'avc1', 'mp4v'];
+    const remoteCopyableCodecs = ['vp9', 'vp09', 'av1', 'av01'];
+    const canCopyVideo = !forceTranscode && (
+      !vcodec ||
+      copyableCodecs.includes(vcodec) ||
+      (isHttpUrl && remoteCopyableCodecs.includes(vcodec))
+    );
     const args = ['-hide_banner', '-loglevel', 'error'];
 
     if (isHttpUrl) {
@@ -275,6 +304,11 @@ class StreamProcessManager {
 
     const ffmpegPath = mediaService.getFfmpegPath();
     const isHttpUrl = /^https?:\/\//i.test(filePath);
+    if (!isHttpUrl && filePath && !isAllowedLocalMediaPath(filePath)) {
+      res.writeHead(403, { 'Content-Type': 'text/plain; charset=utf-8' });
+      res.end('Forbidden thumbnail source');
+      return;
+    }
     if (!ffmpegPath || !filePath || (!isHttpUrl && !fs.existsSync(filePath))) {
       res.writeHead(404, { 'Content-Type': 'text/plain; charset=utf-8' });
       res.end('Thumbnail source not found');
@@ -419,6 +453,7 @@ function createStreamManager() {
 }
 
 module.exports = {
+  isAllowedLocalMediaPath,
   StreamProcessManager,
   createStreamManager
 };

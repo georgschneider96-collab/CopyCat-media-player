@@ -291,7 +291,7 @@
       };
 
       let active = null;
-      const helpers = (typeof window !== 'undefined' ? (window.CopyCatHelpers || window.VLC_HELPERS) : null) ||
+      const helpers = (typeof window !== 'undefined' ? window.CopyCatHelpers : null) ||
                       (typeof module !== 'undefined' ? require('./renderer-helpers') : null);
       if (helpers && helpers.resolveActiveCue) {
         active = helpers.resolveActiveCue(stateObj, t);

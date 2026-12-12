@@ -5,19 +5,12 @@
 (() => {
   'use strict';
 
+  // Shared helpers (src/renderer-helpers.js): loaded before this file in the renderer, required in Node tests.
+  const SHARED = (typeof window !== 'undefined' && window.CopyCatHelpers)
+    || (typeof require === 'function' ? require('./renderer-helpers') : {});
+
   function formatTime(sec) {
-    if (!Number.isFinite(sec) || sec < 0) return '0:00';
-    const s = Math.floor(sec);
-    const m = Math.floor(s / 60);
-    const h = Math.floor(m / 60);
-    const remSec = s % 60;
-    const remMin = m % 60;
-    const secStr = remSec < 10 ? '0' + remSec : String(remSec);
-    if (h > 0) {
-      const minStr = remMin < 10 ? '0' + remMin : String(remMin);
-      return `${h}:${minStr}:${secStr}`;
-    }
-    return `${remMin}:${secStr}`;
+    return SHARED.formatTimeCompact(sec);
   }
 
   /**
@@ -263,8 +256,9 @@
         if (context.syncSidebarAutoCollapse) context.syncSidebarAutoCollapse();
 
         if (!wasStarted) {
-          if (commitDrop && context.onPlayQueueItem) {
-            context.onPlayQueueItem(fromIdx, true);
+          const playFn = context.onPlayQueueItem || context.loadQueueItemAtIndex;
+          if (commitDrop && typeof playFn === 'function') {
+            playFn(fromIdx, true);
           } else if (commitDrop && typeof loadQueueItemAtIndex === 'function') {
             loadQueueItemAtIndex(fromIdx, true);
           }
@@ -326,9 +320,13 @@
     const st = context.state || (typeof state !== 'undefined' ? state : {});
     const helpers = context.helpers || {};
     const scrollerFn = helpers.setupLibItemScroller
+      || context.setupLibItemScroller
       || (typeof setupLibItemScroller === 'function' ? setupLibItemScroller : null)
       || (typeof window !== 'undefined' && window.CopyCatSidebarLibrary?.setupLibItemScroller);
-    const timeFn = helpers.formatTime || formatTime;
+    const timeFn = helpers.formatTime || context.formatTime || formatTime;
+    const playQueueFn = context.onPlayQueueItem || context.loadQueueItemAtIndex;
+    const toggleWatchedFn = context.onToggleWatched || context.toggleWatchedQueuePath;
+    const removeQueueFn = context.onRemoveQueueItem || context.removeQueueItem;
 
     const queue = st.queue || [];
     const bookmarks = st.bookmarks || [];
@@ -395,8 +393,8 @@
             ? `Switch immediately to Queue #${armedIdx + 1}`
             : 'Switch playback to item #1 in Queue';
         btnStartQ.addEventListener('click', () => {
-          if (context.onPlayQueueItem) {
-            context.onPlayQueueItem(armedIdx >= 0 ? armedIdx : 0, true);
+          if (typeof playQueueFn === 'function') {
+            playQueueFn(armedIdx >= 0 ? armedIdx : 0, true);
           } else if (typeof loadQueueItemAtIndex === 'function') {
             loadQueueItemAtIndex(armedIdx >= 0 ? armedIdx : 0, true);
           }
@@ -419,8 +417,8 @@
         row.title = `${item.name}\n(Click to play from Queue • Right-click to toggle watched • Drag to reorder)`;
         row.addEventListener('contextmenu', (e) => {
           e.preventDefault();
-          if (context.onToggleWatched) {
-            context.onToggleWatched(item.filePath);
+          if (typeof toggleWatchedFn === 'function') {
+            toggleWatchedFn(item.filePath);
           } else if (typeof toggleWatchedQueuePath === 'function') {
             toggleWatchedQueuePath(item.filePath);
           }
@@ -456,8 +454,8 @@
           watchedBadge.addEventListener('pointerup', (e) => e.stopPropagation());
           watchedBadge.addEventListener('click', (e) => {
             e.stopPropagation();
-            if (context.onToggleWatched) {
-              context.onToggleWatched(item.filePath);
+            if (typeof toggleWatchedFn === 'function') {
+              toggleWatchedFn(item.filePath);
             } else if (typeof toggleWatchedQueuePath === 'function') {
               toggleWatchedQueuePath(item.filePath);
             }
@@ -473,8 +471,8 @@
           ghostBadge.addEventListener('pointerup', (e) => e.stopPropagation());
           ghostBadge.addEventListener('click', (e) => {
             e.stopPropagation();
-            if (context.onToggleWatched) {
-              context.onToggleWatched(item.filePath);
+            if (typeof toggleWatchedFn === 'function') {
+              toggleWatchedFn(item.filePath);
             } else if (typeof toggleWatchedQueuePath === 'function') {
               toggleWatchedQueuePath(item.filePath);
             }
@@ -494,8 +492,8 @@
         btnRm.addEventListener('pointerup', (e) => e.stopPropagation());
         btnRm.addEventListener('click', (e) => {
           e.stopPropagation();
-          if (context.onRemoveQueueItem) {
-            context.onRemoveQueueItem(idx);
+          if (typeof removeQueueFn === 'function') {
+            removeQueueFn(idx);
           } else if (typeof removeQueueItem === 'function') {
             removeQueueItem(idx);
           }
@@ -509,7 +507,7 @@
       elements.drawerBody.appendChild(frag);
     } else if (st.drawerTab === 'bookmarks') {
       if (!bookmarks.length) {
-        elements.drawerBody.innerHTML = `<div style="padding:24px 12px;text-align:center;color:var(--text-muted);font-size:12px;">Press <strong>B</strong> while watching to save timestamp bookmarks.</div>`;
+        elements.drawerBody.innerHTML = `<div style="padding:24px 12px;text-align:center;color:var(--text-muted);font-size:12px;">Press <strong>Ctrl + B</strong> while watching to save timestamp bookmarks.</div>`;
         return;
       }
       const frag = document.createDocumentFragment();

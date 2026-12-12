@@ -1,9 +1,8 @@
 // src/main/stream-sniffer.js
 // Modular Sniffer Router & Dispatcher for CopyCat Media Player
-// Routes stream sniffing tasks to specialized strategies (Miruro, Videa, Generic HTML5)
+// Routes stream sniffing tasks to specialized strategies (Videa, Generic HTML5)
 
 const {
-  isStrmCdnUrl,
   isPrivateOrLoopbackHost,
   registerStreamHostHeaders,
   getRequiredHeadersForUrl,
@@ -13,13 +12,11 @@ const {
   logger
 } = require('./sniffers/base-sniffer');
 
-const miruroSniffer = require('./sniffers/miruro-sniffer');
 const videaSniffer = require('./sniffers/videa-sniffer');
 const genericSniffer = require('./sniffers/generic-sniffer');
 
 // Ordered list of specialized sniffer strategies (highest specificity to fallback)
 const SNIFFER_STRATEGIES = [
-  miruroSniffer,
   videaSniffer,
   genericSniffer
 ];
@@ -74,7 +71,6 @@ module.exports = {
   extractStreamFromWebpage,
   registerStreamHostHeaders,
   getRequiredHeadersForUrl,
-  isStrmCdnUrl,
   isPrivateOrLoopbackHost,
   getSnifferStrategy,
   SNIFFER_STRATEGIES

@@ -4,7 +4,7 @@
 
 # CopyCat Media Player
 
-**v1.4.0 — Back to the Roots**
+**v1.4.1 — Back to the Roots**
 
 **A focused, lightweight desktop media player for Windows.**  
 *Built on Electron, HTML5 Video/Canvas, FFmpeg/FFprobe, and the Web Audio API — bringing Juxtopposed's VLC redesign concept to life with a modular playback core, HLS/direct streaming, multi-track audio and subtitle handling, chapter & anime skip tools, and a local HTTP automation API.*
@@ -51,7 +51,7 @@ With **v1.4.0 ("Back to the Roots")**, CopyCat returns to a streamlined, modular
 
 ### Chapters & Anime Skip
 - **Embedded Chapters & Timeline Segments**: Reads container chapter markers and displays clickable segment boundaries directly on the seekbar.
-- **Configurable Online AniSkip Fallback**: Optional AniList/AniSkip integration (toggleable in **Settings → Playback**) fetches verified OP/ED skip intervals when a file has no embedded chapters and builds in-memory contiguous chapters (`Prologue`, `Opening`, `Episode`, `Ending`, `Preview`) without modifying source files.
+- **Configurable Online AniSkip Fallback**: Optional AniList/AniSkip integration (off by default; enable it in **Settings → Playback**) fetches verified OP/ED skip intervals when a file has no embedded chapters and builds in-memory contiguous chapters (`Prologue`, `Opening`, `Episode`, `Ending`, `Preview`) without modifying source files.
 - **One-Key Skipping**: Press `Tab` (or click the floating Skip button aligned to the seekbar) to jump past openings, endings, or recaps, with optional Full Binge auto-skip mode.
 
 ### Power-User Controls & Windows Integration
@@ -62,7 +62,10 @@ With **v1.4.0 ("Back to the Roots")**, CopyCat returns to a streamlined, modular
 
 ### Local HTTP Control & Automation Bridge
 - Hosts a loopback-only REST HTTP server on `127.0.0.1:4500` (`/`, `/api/status`, `/api/control`) for local scripts, CLI utilities, and desktop AI assistants.
-- Enforces loopback `Host` validation, `Origin` verification, and `Sec-Fetch-Site: cross-site` blocking to protect against browser CSRF and DNS rebinding attacks.
+- Enforces loopback `Host` validation, `Origin` verification, and `Sec-Fetch-Site: cross-site` blocking to protect against browser CSRF and DNS rebinding attacks. The internal media routes (`/api/stream`, `/api/thumb`) additionally require a per-session token known only to the player window.
+
+### Removing the Windows Integration
+Run `Unregister_CopyCat.cmd` (or `bin\unregister_associations.ps1`) to remove the file associations, context-menu entries, scheduled task, global `copycat` command and AI skill that **Set as default player** installs for the current user. It also removes per-user VLC overrides left by earlier CopyCat versions, so VLC opens its files again.
 
 ---
 
@@ -98,8 +101,8 @@ With **v1.4.0 ("Back to the Roots")**, CopyCat returns to a streamlined, modular
 
 ### Option 1: Standalone Installer or Portable Executable (Recommended)
 Download the latest release binaries from [GitHub Releases](https://github.com/georgschneider96-collab/CopyCat-media-player/releases/latest):
-- **`CopyCat-media-player-Setup-1.4.0.exe`**: Windows installer with file associations and desktop/start-menu shortcuts.
-- **`CopyCat-media-player-1.4.0-portable.exe`**: Zero-install standalone portable executable.
+- **`CopyCat-media-player-Setup-1.4.1.exe`**: Windows installer with file associations and desktop/start-menu shortcuts.
+- **`CopyCat-media-player-1.4.1-portable.exe`**: Zero-install standalone portable executable.
 - **`SHA256SUMS.txt`**: Companion SHA-256 verification manifest used by CopyCat's built-in updater.
 
 ### Option 2: Run from Source
@@ -194,6 +197,8 @@ CopyCat Media Player/
 ## License
 
 This project is licensed under the [MIT License](LICENSE).
+
+Bundled third-party software (FFmpeg under GPL v3, hls.js under Apache 2.0, Electron/Chromium) keeps its own license; see [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md) and the `licenses/` folder. The installer copies these files next to the program.
 
 ---
 

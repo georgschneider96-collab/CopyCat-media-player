@@ -12,7 +12,6 @@ $appDir = Split-Path -Parent $scriptDir
 $candidateExes = @(
     $TargetExe,
     (Join-Path $appDir "CopyCat.exe"),
-    (Join-Path $appDir "Launch_CopyCat.exe"),
     "$env:ProgramFiles\CopyCat media player\CopyCat media player.exe",
     "$env:LOCALAPPDATA\Programs\copycat-media-player\CopyCat media player.exe"
 )
@@ -192,40 +191,25 @@ $regAppKey = "HKCU:\Software\RegisteredApplications"
 New-Item -Path $regAppKey -Force | Out-Null
 Set-ItemProperty -Path $regAppKey -Name 'CopyCat Media Player' -Value 'Software\CopyCat Media Player\Capabilities'
 
-# Also clean up legacy lowercase key if present
-Remove-Item -Path "HKCU:\Software\CopyCat media player" -Recurse -Force -ErrorAction SilentlyContinue
+# NOTE: an older version removed "HKCU:\Software\CopyCat media player" here as a "legacy lowercase key".
+# Registry key names are case-insensitive, so that deleted the Capabilities key created just above and
+# CopyCat never showed up in Windows Settings -> Default Apps. The line has been removed.
 
-# 9. Update existing VLC.* ProgIDs in HKCU (redirects legacy VLC player UserChoice associations directly to CopyCat)
-foreach ($ext in $videoExtensions) {
+# 9. Leave VLC alone.
+# Earlier versions rewrote VLC's own ProgIDs (HKCU:\Software\Classes\VLC.<ext>) to launch CopyCat, which
+# broke VLC and was never undone. Remove any such per-user override that points at CopyCat, so VLC's own
+# (machine-wide) registration applies again. VLC.* keys that don't mention CopyCat are not touched.
+foreach ($ext in $allExtensions) {
     $rawExt = $ext.TrimStart('.')
     $vlcProgId = "HKCU:\Software\Classes\VLC.$rawExt"
-    New-Item -Path $vlcProgId -Force | Out-Null
-    Set-ItemProperty -Path $vlcProgId -Name '(Default)' -Value 'CopyCat Video File'
-    Set-ItemProperty -Path $vlcProgId -Name 'FriendlyTypeName' -Value 'CopyCat Video File'
-
-    $vlcIcon = "$vlcProgId\DefaultIcon"
-    New-Item -Path $vlcIcon -Force | Out-Null
-    Set-ItemProperty -Path $vlcIcon -Name '(Default)' -Value $iconEntry
-
-    $vlcCmd = "$vlcProgId\shell\open\command"
-    New-Item -Path $vlcCmd -Force | Out-Null
-    Set-ItemProperty -Path $vlcCmd -Name '(Default)' -Value $openCommand
-}
-
-foreach ($ext in $audioExtensions) {
-    $rawExt = $ext.TrimStart('.')
-    $vlcProgId = "HKCU:\Software\Classes\VLC.$rawExt"
-    New-Item -Path $vlcProgId -Force | Out-Null
-    Set-ItemProperty -Path $vlcProgId -Name '(Default)' -Value 'CopyCat Audio File'
-    Set-ItemProperty -Path $vlcProgId -Name 'FriendlyTypeName' -Value 'CopyCat Audio File'
-
-    $vlcIcon = "$vlcProgId\DefaultIcon"
-    New-Item -Path $vlcIcon -Force | Out-Null
-    Set-ItemProperty -Path $vlcIcon -Name '(Default)' -Value $iconEntry
-
-    $vlcCmd = "$vlcProgId\shell\open\command"
-    New-Item -Path $vlcCmd -Force | Out-Null
-    Set-ItemProperty -Path $vlcCmd -Name '(Default)' -Value $openCommand
+    if (Test-Path $vlcProgId) {
+        $vlcCmd = (Get-ItemProperty -Path "$vlcProgId\shell\open\command" -ErrorAction SilentlyContinue).'(default)'
+        $vlcName = (Get-ItemProperty -Path $vlcProgId -ErrorAction SilentlyContinue).'(default)'
+        if (($vlcCmd -and $vlcCmd -match 'CopyCat') -or ($vlcName -and $vlcName -match '^CopyCat')) {
+            Remove-Item -Path $vlcProgId -Recurse -Force -ErrorAction SilentlyContinue
+            Write-Host "Restored VLC association for $ext (removed CopyCat override)." -ForegroundColor Yellow
+        }
+    }
 }
 
 # 10. Register OpenWithProgids & Explorer FileExts for all extensions, cleaning duplicates
@@ -291,14 +275,16 @@ foreach ($ext in $allExtensions) {
     }
 }
 
-# 11. Register copycat:// Custom URL Protocol
+# 11. copycat:// URL protocol: no longer registered.
+# The app never handled copycat:// links, so registering the scheme only let any website start the player.
+# Remove a registration left by an earlier version (only if it points at CopyCat).
 $urlKey = "HKCU:\Software\Classes\copycat"
-New-Item -Path $urlKey -Force | Out-Null
-Set-ItemProperty -Path $urlKey -Name '(Default)' -Value 'URL:CopyCat Protocol'
-Set-ItemProperty -Path $urlKey -Name 'URL Protocol' -Value ''
-$urlCmd = "$urlKey\shell\open\command"
-New-Item -Path $urlCmd -Force | Out-Null
-Set-ItemProperty -Path $urlCmd -Name '(Default)' -Value $openCommand
+if (Test-Path $urlKey) {
+    $urlCmd = (Get-ItemProperty -Path "$urlKey\shell\open\command" -ErrorAction SilentlyContinue).'(default)'
+    if ($urlCmd -and $urlCmd -match 'CopyCat') {
+        Remove-Item -Path $urlKey -Recurse -Force -ErrorAction SilentlyContinue
+    }
+}
 
 # 12. Register Interactive Task for Instant AI / Background Desktop Launch
 try {
@@ -328,19 +314,28 @@ param(
 
 `$ErrorActionPreference = 'SilentlyContinue'
 
+`$targetExe = '$safeExe'
+`$script:BridgeBase = `$null
+
+# The player listens on 4500, or on the next free port up to 4510.
 function Test-Bridge {
-    try {
-        `$res = Invoke-RestMethod -Uri "http://127.0.0.1:4500/api/status" -TimeoutSec 1 -ErrorAction Stop
-        return (`$res -and `$res.app -match "CopyCat")
-    } catch {
-        return `$false
+    foreach (`$port in 4500..4510) {
+        try {
+            `$res = Invoke-RestMethod -Uri "http://127.0.0.1:`$port/api/status" -TimeoutSec 1 -ErrorAction Stop
+            if (`$res -and `$res.app -match "CopyCat") {
+                `$script:BridgeBase = "http://127.0.0.1:`$port"
+                return `$true
+            }
+        } catch {}
     }
+    return `$false
 }
 
 function Send-Command([hashtable]`$payload) {
+    if (-not `$script:BridgeBase) { return `$false }
     try {
         `$json = `$payload | ConvertTo-Json -Compress
-        `$res = Invoke-RestMethod -Uri "http://127.0.0.1:4500/api/control" -Method Post -Body `$json -ContentType "application/json" -TimeoutSec 2 -ErrorAction Stop
+        `$res = Invoke-RestMethod -Uri "`$script:BridgeBase/api/control" -Method Post -Body `$json -ContentType "application/json" -TimeoutSec 2 -ErrorAction Stop
         return `$res.ok
     } catch {
         return `$false
@@ -350,14 +345,15 @@ function Send-Command([hashtable]`$payload) {
 if (`$Close) {
     if (Test-Bridge) {
         Send-Command @{ action = "close" } | Out-Null
-        Start-Sleep -Milliseconds 500
+        Start-Sleep -Milliseconds 800
     }
-    Stop-Process -Name electron -Force -ErrorAction SilentlyContinue
+    # Only stop CopyCat itself if it is still running (never every Electron app on the PC).
+    if ((Test-Bridge) -and `$targetExe) {
+        Get-Process -ErrorAction SilentlyContinue | Where-Object { `$_.Path -eq `$targetExe } | Stop-Process -Force -ErrorAction SilentlyContinue
+    }
     Write-Host "[CopyCat] Player closed." -ForegroundColor Green
     exit 0
 }
-
-`$targetExe = '$safeExe'
 
 if (-not (Test-Bridge)) {
     if (Get-ScheduledTask -TaskName "LaunchCopyCat" -ErrorAction SilentlyContinue) {

@@ -9,7 +9,7 @@ const logger = createLogger('StreamSniffer');
 const SNIFF_CACHE_TTL_MS = 5 * 60 * 1000;
 const sniffCache = new Map(); // webpageUrl -> { timestamp, result }
 
-// Dynamic registry mapping CDN hostnames (e.g. coralarch.coastowl.top, video4.videa.hu) -> { Referer, Origin }
+// Dynamic registry mapping CDN hostnames (e.g. video4.videa.hu) -> { Referer, Origin } seen on the page that used them
 const hostHeaderRegistry = new Map();
 
 /**
@@ -68,24 +68,17 @@ function isPrivateOrLoopbackHost(hostname) {
 }
 
 /**
- * Check if a URL matches the strm.cx / Miruro CDN pattern (*.top/m/*, *.top/a/*, etc.)
- */
-function isStrmCdnUrl(targetUrl) {
-  if (!targetUrl || typeof targetUrl !== 'string') return false;
-  return /strm\.cx|miruro|frostheron|coastowl|keeply|\.top\/(m|a|s|sub)\/|subtitles/i.test(targetUrl);
-}
-
-/**
  * Register custom Referer / Origin headers for a discovered stream CDN hostname
  */
 function registerStreamHostHeaders(targetUrl, headers = {}) {
   try {
-    const host = new URL(targetUrl).hostname.toLowerCase();
+    const parsed = new URL(targetUrl);
+    const host = parsed.hostname.toLowerCase();
     if (!host) return;
     const existing = hostHeaderRegistry.get(host) || {};
     hostHeaderRegistry.set(host, {
-      Referer: headers.Referer || existing.Referer || 'https://strm.cx/',
-      Origin: headers.Origin || existing.Origin || 'https://strm.cx'
+      Referer: headers.Referer || existing.Referer || `${parsed.origin}/`,
+      Origin: headers.Origin || existing.Origin || parsed.origin
     });
   } catch {}
 }
@@ -100,15 +93,14 @@ function getRequiredHeadersForUrl(targetUrl, customHeaders = {}) {
   const defaultOrigin = parsed ? parsed.origin : '';
 
   const registered = host ? hostHeaderRegistry.get(host) : null;
-  const isStrm = Boolean(registered || isStrmCdnUrl(targetUrl));
 
   const referer = customHeaders.Referer
     || registered?.Referer
-    || (isStrm ? 'https://strm.cx/' : defaultOrigin);
+    || defaultOrigin;
 
   const origin = customHeaders.Origin
     || registered?.Origin
-    || (isStrm ? 'https://strm.cx' : defaultOrigin);
+    || defaultOrigin;
 
   return {
     'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/128.0.0.0 Safari/537.36',
@@ -135,9 +127,6 @@ function runSnifferSession(webpageUrl, timeoutMs, strategy) {
 
     const capturedStreams = [];
     const capturedSubtitles = [];
-    let activeLangCheck = null;
-    let switchTriggered = false;
-    let streamIndexAtSwitch = -1;
 
     let pageOrigin = '';
     try { pageOrigin = new URL(normalizedUrl).origin; } catch {}
@@ -164,7 +153,7 @@ function runSnifferSession(webpageUrl, timeoutMs, strategy) {
                   return String(h).padStart(2, '0') + ':' + String(m).padStart(2, '0') + ':' + String(s).padStart(2, '0') + '.' + String(ms).padStart(3, '0');
                 };
 
-                // 1. Vidstack or custom player textTracks (e.g. strm.cx, miruro, modern HTML5 players)
+                // 1. Vidstack or custom player textTracks (modern HTML5 players)
                 const mp = document.querySelector('media-player');
                 if (mp && mp.textTracks) {
                   for (let i = 0; i < mp.textTracks.length; i++) {
@@ -245,7 +234,9 @@ function runSnifferSession(webpageUrl, timeoutMs, strategy) {
                 }
               }
             }
-          } catch {}
+          } catch (err) {
+            logger.debug('Collecting in-page subtitles failed for a frame:', err.message);
+          }
         }
       } catch (err) {
         logger.debug('Error collecting in-page subtitles:', err.message);
@@ -284,38 +275,18 @@ function runSnifferSession(webpageUrl, timeoutMs, strategy) {
       resolve(result);
     };
 
-    const buildResultFromCaptured = (langCheck = null) => {
+    const buildResultFromCaptured = () => {
       if (capturedStreams.length === 0) return null;
       const primary = capturedStreams[0];
       let pageTitle = '';
       try {
         if (snifferWin && !snifferWin.isDestroyed()) pageTitle = snifferWin.webContents.getTitle();
       } catch {}
-      const check = langCheck || activeLangCheck;
-
-      let subStreamUrl = primary.url;
-      let dubStreamUrl = null;
-
-      // Only assign alternate language stream if an alternate language was explicitly verified
-      // and a new stream was captured after the switch was triggered
-      if (check && check.hasAlternate && streamIndexAtSwitch >= 0) {
-        const alternateStreams = capturedStreams.slice(streamIndexAtSwitch);
-        const altStream = alternateStreams.find((s) => s.url !== primary.url);
-        if (altStream) {
-          if (check.current === 'sub') {
-            subStreamUrl = primary.url;
-            dubStreamUrl = altStream.url;
-          } else {
-            dubStreamUrl = primary.url;
-            subStreamUrl = altStream.url;
-          }
-        }
-      }
 
       return {
         streamUrl: primary.url,
-        subStreamUrl,
-        dubStreamUrl,
+        subStreamUrl: primary.url,
+        dubStreamUrl: null,
         title: pageTitle || 'Extracted Video Stream',
         isHls: primary.isHls,
         isDash: primary.isDash,
@@ -376,9 +347,24 @@ function runSnifferSession(webpageUrl, timeoutMs, strategy) {
         callback({ cancel: false, requestHeaders: details.requestHeaders });
       });
 
+      // A public page must not be able to reach into the local network or this PC. The sniffer
+      // runs with webSecurity disabled, so without this a page could read e.g. a router's admin UI.
+      // (If the page itself is on the local network, e.g. a home media server, it stays allowed.)
+      let pageIsPrivate = true;
+      try { pageIsPrivate = isPrivateOrLoopbackHost(new URL(normalizedUrl).hostname); } catch {}
+
       sniffSession.webRequest.onBeforeRequest({ urls: ['*://*/*'] }, (details, callback) => {
         const u = details.url;
         const lower = u.toLowerCase();
+
+        if (!pageIsPrivate) {
+          try {
+            if (isPrivateOrLoopbackHost(new URL(u).hostname)) {
+              logger.warn(`Blocked sniffer request from public page to private/loopback host: ${u}`);
+              return callback({ cancel: true });
+            }
+          } catch {}
+        }
 
         // Check if request is considered an ad
         const isAd = (
@@ -394,13 +380,7 @@ function runSnifferSession(webpageUrl, timeoutMs, strategy) {
 
         if (!isAd && !finished) {
           // 1. Check for subtitle tracks (.vtt / .srt or CDN /s/ /sub/ paths)
-          if ((/\.(vtt|srt)(\?|$)/i.test(u) || lower.includes('/sub.vtt') || lower.includes('/subtitles/') || /\/s\/[a-zA-Z0-9_\-]+/i.test(u) || /\.top\/s\//i.test(u) || lower.includes('/sub/')) && !lower.includes('thumb') && !lower.includes('sprite')) {
-            if (isStrmCdnUrl(u)) {
-              registerStreamHostHeaders(u, {
-                Referer: 'https://strm.cx/',
-                Origin: 'https://strm.cx'
-              });
-            }
+          if ((/\.(vtt|srt)(\?|$)/i.test(u) || lower.includes('/sub.vtt') || lower.includes('/subtitles/') || /\/s\/[a-zA-Z0-9_\-]+/i.test(u) || lower.includes('/sub/')) && !lower.includes('thumb') && !lower.includes('sprite')) {
             if (!capturedSubtitles.some((s) => s.url === u)) {
               let subLabel = 'Subtitle';
               try {
@@ -431,35 +411,11 @@ function runSnifferSession(webpageUrl, timeoutMs, strategy) {
 
           if (mediaCheck) {
             const { isHls, isDash } = mediaCheck;
-            if (isStrmCdnUrl(u)) {
-              registerStreamHostHeaders(u, {
-                Referer: 'https://strm.cx/',
-                Origin: 'https://strm.cx'
-              });
-            }
             if (!capturedStreams.some((s) => s.url === u)) {
               logger.info(`[${strategy.name}] Sniffer captured media stream:`, u);
               capturedStreams.push({ url: u, isHls, isDash });
 
-              // If strategy provides a stream capture hook (e.g. Miruro sub/dub switch)
-              if (typeof strategy.onStreamCaptured === 'function') {
-                strategy.onStreamCaptured({
-                  streamUrl: u,
-                  capturedStreams,
-                  snifferWin,
-                  settleTimer,
-                  resetSettleTimer: (ms, cb) => {
-                    if (settleTimer) clearTimeout(settleTimer);
-                    settleTimer = setTimeout(cb, ms);
-                  },
-                  finalizeWithResult: (check) => finalize(buildResultFromCaptured(check)),
-                  onAlternateLanguageDetected: (check) => {
-                    activeLangCheck = check;
-                    switchTriggered = true;
-                    streamIndexAtSwitch = capturedStreams.length;
-                  }
-                });
-              } else if (!settleTimer) {
+              if (!settleTimer) {
                 settleTimer = setTimeout(() => {
                   finalize(buildResultFromCaptured());
                 }, strategy.settleDelayMs || 850);
@@ -524,7 +480,10 @@ function runSnifferSession(webpageUrl, timeoutMs, strategy) {
             logger.warn(`Blocked sniffer frame navigation to private/loopback target: ${event.url}`);
             return;
           }
-        } catch {}
+        } catch {
+          // An unparsable URL is blocked, like in the main-frame will-navigate handler (fail closed).
+          event.preventDefault();
+        }
       });
 
       const triggerPlayInAllFrames = () => {
@@ -566,7 +525,6 @@ function runSnifferSession(webpageUrl, timeoutMs, strategy) {
 }
 
 module.exports = {
-  isStrmCdnUrl,
   isPrivateOrLoopbackHost,
   registerStreamHostHeaders,
   getRequiredHeadersForUrl,

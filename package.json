@@ -1,7 +1,7 @@
 {
   "name": "copycat-media-player",
   "productName": "CopyCat media player",
-  "version": "1.4.0",
+  "version": "1.4.1",
   "description": "Standalone Windows desktop media player inspired by Juxtopposed's VLC redesign",
   "main": "main.js",
   "scripts": {
@@ -14,6 +14,10 @@
   "build": {
     "appId": "com.copycat.mediaplayer",
     "productName": "CopyCat media player",
+    "electronLanguages": [
+      "en-US",
+      "de"
+    ],
     "directories": {
       "output": "dist"
     },
@@ -58,8 +62,15 @@
       "main.js",
       "preload.js",
       "src/**",
-      "assets/**",
-      "bin/launcher.cs"
+      "assets/**"
+    ],
+    "extraFiles": [
+      "LICENSE",
+      "THIRD_PARTY_NOTICES.md",
+      {
+        "from": "licenses",
+        "to": "licenses"
+      }
     ],
     "extraResources": [
       {
@@ -69,7 +80,8 @@
           "pip-helper.exe",
           "ffmpeg.exe",
           "ffprobe.exe",
-          "register_associations.ps1"
+          "register_associations.ps1",
+          "unregister_associations.ps1"
         ]
       }
     ]

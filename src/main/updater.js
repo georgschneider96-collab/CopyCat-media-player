@@ -13,6 +13,27 @@ const { createLogger } = require('./logger');
 
 const logger = createLogger('Updater');
 const GITHUB_REPO = 'georgschneider96-collab/CopyCat-media-player';
+const RELEASE_DOWNLOAD_PREFIX = `https://github.com/${GITHUB_REPO}/releases/download/`;
+
+// The asset found by the last successful update check. Only this main-process copy is
+// trusted for downloading; whatever the renderer sends back is ignored.
+let lastCheckedAsset = null;
+
+function isTrustedReleaseUrl(url) {
+  return typeof url === 'string' && url.startsWith(RELEASE_DOWNLOAD_PREFIX);
+}
+
+/**
+ * Reduce an asset name to a plain file name (no folders, no traversal, no odd characters).
+ */
+function sanitizeAssetFileName(name) {
+  const base = path.basename(String(name || ''))
+    .replace(/[<>:"/\\|?*\x00-\x1f]/g, '_')
+    .replace(/^[.\s_]+/, '')
+    .trim();
+  if (!base || base === '.' || base === '..') return 'CopyCat-Update-Setup.exe';
+  return base.toLowerCase().endsWith('.exe') ? base : `${base}.exe`;
+}
 
 /**
  * Compare semantic versions (vX.Y.Z) with proper pre-release tag handling
@@ -151,7 +172,9 @@ function checkForUpdates() {
   try {
     const pkg = JSON.parse(fs.readFileSync(packageJsonPath, 'utf8'));
     currentVersion = pkg.version || '1.0.0';
-  } catch {}
+  } catch (err) {
+    logger.warn('Could not read the app version from package.json:', err.message);
+  }
 
   return new Promise((resolve) => {
     const reqOptions = {
@@ -195,6 +218,14 @@ function checkForUpdates() {
           }
 
           const expectedSha256 = extractExpectedSha256(release, asset);
+
+          lastCheckedAsset = (asset && isNewer) ? {
+            name: asset.name,
+            size: asset.size,
+            downloadUrl: asset.browser_download_url,
+            sha256: expectedSha256,
+            checksumUrl: checksumAsset ? checksumAsset.browser_download_url : null
+          } : null;
 
           logger.info(`Update check: current=${currentVersion}, latest=${latestTag}, available=${isNewer}`);
           resolve({
@@ -249,7 +280,7 @@ function downloadUpdateAsset(downloadUrl, assetName, onProgress, expectedSha256 
       return reject(new Error('Update aborted: Missing or malformed verified SHA-256 checksum for update asset'));
     }
 
-    const finalName = assetName || 'CopyCat-Update-Setup.exe';
+    const finalName = sanitizeAssetFileName(assetName);
     const destPath = path.join(os.tmpdir(), finalName);
     const tempPartPath = path.join(os.tmpdir(), `${finalName}.${Date.now()}.part`);
 
@@ -393,8 +424,15 @@ function downloadUpdateAsset(downloadUrl, assetName, onProgress, expectedSha256 
  * @param {BrowserWindow} win
  * @returns {Promise<Object>}
  */
-async function downloadAndInstallUpdate(asset, win) {
-  if (!asset || !asset.downloadUrl) {
+async function downloadAndInstallUpdate(_requestedAsset, win, deps = {}) {
+  // Never trust download details coming from the renderer: use the asset that this
+  // process found itself, re-checking GitHub if there is none yet.
+  if (!lastCheckedAsset) {
+    const check = typeof deps.check === 'function' ? deps.check : checkForUpdates;
+    try { await check(); } catch (err) { logger.debug('Update check before download failed:', err.message); }
+  }
+  const asset = lastCheckedAsset;
+  if (!asset || !asset.downloadUrl || !isTrustedReleaseUrl(asset.downloadUrl)) {
     if (win && !win.isDestroyed()) {
       win.webContents.send('updater:error', { error: 'No download asset available' });
     }
@@ -404,7 +442,7 @@ async function downloadAndInstallUpdate(asset, win) {
   try {
     logger.info(`Starting download of update asset: ${asset.name}`);
     let expectedSha256 = asset.sha256 || null;
-    if (!expectedSha256 && asset.checksumUrl) {
+    if (!expectedSha256 && asset.checksumUrl && isTrustedReleaseUrl(asset.checksumUrl)) {
       try {
         expectedSha256 = await fetchCompanionSha256(asset.checksumUrl, asset.name);
         if (expectedSha256) {
@@ -468,6 +506,8 @@ async function downloadAndInstallUpdate(asset, win) {
 
 module.exports = {
   GITHUB_REPO,
+  isTrustedReleaseUrl,
+  sanitizeAssetFileName,
   isNewerVersion,
   checkForUpdates,
   downloadUpdateAsset,

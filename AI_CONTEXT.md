@@ -1,6 +1,6 @@
 # CopyCat media player — AI Assistant Context & Architecture Guide
 
-> **Purpose of this file:** Give AI assistants and contributors a clear overview of how **CopyCat media player (v1.4.0 — "Back to the Roots")** is structured, how its renderer and main-process modules interact, and how to control a running player via its local HTTP API.
+> **Purpose of this file:** Give AI assistants and contributors a clear overview of how **CopyCat media player (v1.4.1 — "Back to the Roots")** is structured, how its renderer and main-process modules interact, and how to control a running player via its local HTTP API.
 
 ---
 
@@ -17,7 +17,7 @@ CopyCat media player/
 ├── AI_CONTEXT.md                 # Architecture & local HTTP control reference
 ├── package.json                  # Electron app manifest (`npm start`, `npm test`, `npm run dist`)
 ├── main.js                       # Main Process bootstrap, GPU flags, single-instance lock
-├── preload.js                    # Context bridge exposing `window.copycat` (and `window.vlcopycat` alias)
+├── preload.js                    # Context bridge exposing `window.copycat`
 ├── assets/
 │   ├── icon.ico                  # Multi-resolution Windows icon
 │   ├── icon.png                  # High-resolution logo
@@ -38,7 +38,6 @@ CopyCat media player/
 │   │   ├── stream-sniffer.js     # Modular headless stream sniffer router
 │   │   ├── sniffers/
 │   │   │   ├── base-sniffer.js   # Isolated headless partition, SSRF & private-IP guards, CDN headers
-│   │   │   ├── miruro-sniffer.js # Miruro / strm.cx sniffer
 │   │   │   ├── videa-sniffer.js  # Videa / Indavideo / JobbMintATv sniffer
 │   │   │   └── generic-sniffer.js# Universal HTML5 video & fallback sniffer
 │   │   ├── anime-skip-resolver.js# AniList + AniSkip lookup & in-memory contiguous chapter generator
@@ -83,7 +82,7 @@ While CopyCat media player is running, it hosts a local JSON HTTP server on `127
   ```json
   {
     "app": "CopyCat media player",
-    "version": "1.4.0",
+    "version": "1.4.1",
     "playing": true,
     "title": "example.mp4",
     "filePath": "C:\\Videos\\example.mp4",
@@ -97,8 +96,9 @@ While CopyCat media player is running, it hosts a local JSON HTTP server on `127
     "streamEngine": "native"
   }
   ```
-- **`GET http://127.0.0.1:4500/api/stream?path=...&start=0&vcodec=h264`** — On-the-fly FFmpeg fragmented-MP4 stream for containers/codecs not natively decoded by Chromium.
-- **`GET http://127.0.0.1:4500/api/thumb?path=...&t=120`** — On-demand hover preview frame generator for streamed media.
+- **`GET http://127.0.0.1:4500/api/stream?path=...&start=0&vcodec=h264&token=...`** — *Internal (renderer only).* On-the-fly FFmpeg fragmented-MP4 stream for containers/codecs not natively decoded by Chromium.
+- **`GET http://127.0.0.1:4500/api/thumb?path=...&t=120&token=...`** — *Internal (renderer only).* On-demand hover preview frame generator for streamed media.
+  Both media routes require the per-session `token` that the main process hands to the renderer over IPC (`src/main/media-token.js`) and only accept media files outside sensitive folders; requests without it get `403`.
 - **`POST http://127.0.0.1:4500/api/control`** — Execute an action:
   ```json
   { "action": "togglePlay" }
@@ -109,6 +109,10 @@ While CopyCat media player is running, it hosts a local JSON HTTP server on `127
   - `"volume"` with `"value": 125` (`0` to `200`)
   - `"mute"`, `"toggleFullscreen"`, `"togglePip"`, `"bringToFront"`, `"close"`, `"restoreSession"`
   - `"speed"` with `"value": 1.25` (`0.25` to `2.0`)
+  - `"setAudioTrack"` / `"setSubtitleTrack"` with `"index"` or a language/name `"value"`
+  - `"repeat"` (`"value"`: `off`, `all`, `one`), `"shuffle"`, `"abLoop"` (`"value"`: `a`, `b`, `clear`), `"step"` (`"delta"`)
+  - `"setTheme"` (`light` / `dark`), `"toggleTheme"`, `"nightMode"`, `"ghostMode"`, `"setAspect"`, `"cycleAspect"`
+  - `"snapshot"`, `"snapshotClipboard"`, `"setSleepTimer"` (`"minutes"`), `"bossKey"`, `"toggleStopAfterCurrent"`
   - `"setAccent"` with `"value": "cyan"` (preset name or `#RRGGBB` hex color)
   - `"openFile"` with `"filePath": "C:\\Videos\\example.mp4"`
   - `"openFolder"` with `"folderPath": "C:\\Videos"`
@@ -128,7 +132,7 @@ Invoke-RestMethod -Method Post http://127.0.0.1:4500/api/control -ContentType "a
 ---
 
 ## 5. Chapters, Anime Skip & Subtitle Classification
-- **Embedded Chapters First, Optional AniSkip Fallback**: If a media file contains embedded chapters, CopyCat uses them directly. When no embedded chapters exist and **Online AniSkip Fallback** is enabled in Settings → Playback, `src/main/anime-skip-resolver.js` queries AniList and AniSkip for verified OP/ED intervals and generates contiguous in-memory chapters (`Prologue`, `Opening`, `Episode`, `Ending`, `Preview`) without modifying source files.
+- **Embedded Chapters First, Optional AniSkip Fallback**: If a media file contains embedded chapters, CopyCat uses them directly. When no embedded chapters exist and **Online AniSkip Fallback** is enabled in Settings → Playback (off by default, because it sends the parsed title to AniList), `src/main/anime-skip-resolver.js` queries AniList and AniSkip for verified OP/ED intervals and generates contiguous in-memory chapters (`Prologue`, `Opening`, `Episode`, `Ending`, `Preview`) without modifying source files.
 - **MP4 `mov_text` Inserts/Forced Subtitle Detection (`src/main/media-resolver.js` & `src/app.js`)**: FFprobe queries stream dispositions alongside tags so forced tracks (which in FFmpeg-muxed MP4s carry both `disposition.forced=1` and `disposition.default=1`) are accurately classified as `isForced: true`. Inserts/Forced tracks are controlled strictly by the **Show Insert / Forced Subtitles** toggle matched to the active audio language, while regular dialogue tracks appear cleanly in the **Embedded Subtitle** dropdown without `(Original)` suffixes.
 - **Preferred Audio & Fallback Subtitles**: `applyLanguagePreferencesOnLoad()` selects the user's preferred audio language when available and automatically activates fallback subtitles when the file lacks the preferred audio language.
 

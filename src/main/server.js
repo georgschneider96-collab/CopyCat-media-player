@@ -5,16 +5,19 @@ const http = require('http');
 const fs = require('fs');
 const path = require('path');
 const { createLogger } = require('./logger');
+const { isValidMediaToken } = require('./media-token');
 
 const logger = createLogger('Server');
 
-let appVersion = '1.4.0';
+let appVersion = '1.4.1';
 try {
   const pkgPath = path.join(__dirname, '..', '..', 'package.json');
   if (fs.existsSync(pkgPath)) {
-    appVersion = JSON.parse(fs.readFileSync(pkgPath, 'utf8')).version || '1.4.0';
+    appVersion = JSON.parse(fs.readFileSync(pkgPath, 'utf8')).version || '1.4.1';
   }
-} catch {}
+} catch (err) {
+  logger.warn('Could not read the app version from package.json:', err.message);
+}
 
 /**
  * Robust HTTP Response Helper
@@ -346,12 +349,12 @@ function createDefaultCommandRegistry() {
   });
 
   registry.register('speed', {
-    description: 'Set playback rate 0.25..4.0',
+    description: 'Set playback rate 0.25..2.0',
     validate: (payload) => {
       if (payload.value === undefined || Number.isNaN(Number(payload.value))) {
-        return { valid: false, status: 400, error: 'Speed action requires numeric "value" (0.25..4.0)' };
+        return { valid: false, status: 400, error: 'Speed action requires numeric "value" (0.25..2.0)' };
       }
-      payload.value = Math.max(0.25, Math.min(4.0, Number(payload.value)));
+      payload.value = Math.max(0.25, Math.min(2.0, Number(payload.value)));
       return { valid: true };
     },
     execute: async (payload, { window }) => {
@@ -373,6 +376,39 @@ function createDefaultCommandRegistry() {
       return { accent: payload.value };
     }
   });
+
+  // ------------------------------------------
+  // Renderer-handled commands (the player already implements these; they only need forwarding)
+  // ------------------------------------------
+  const forwardedActions = {
+    restoreSession: 'Restore the last saved queue and playback position',
+    toggleStopAfterCurrent: 'Toggle "Stop After Current Episode" (optional boolean "enabled")',
+    bossKey: 'Boss key: mute, pause and minimize',
+    cycleAspect: 'Cycle the video aspect ratio',
+    setAspect: 'Set aspect ratio ("value": contain, cover, stretch, 16:9, 4:3, 21:9)',
+    snapshot: 'Save a snapshot of the current frame',
+    snapshotClipboard: 'Copy a snapshot of the current frame to the clipboard',
+    setSleepTimer: 'Set the sleep timer ("minutes", 0 to cancel)',
+    setTheme: 'Set the theme ("value": "light" or "dark")',
+    toggleTheme: 'Toggle light / dark theme',
+    repeat: 'Set repeat mode ("value": off, all, one) or cycle it',
+    shuffle: 'Toggle shuffle (optional boolean "value")',
+    nightMode: 'Toggle night mode / dynamic range compression (optional boolean "value")',
+    ghostMode: 'Toggle ghost mode (optional boolean "value")',
+    abLoop: 'A-B loop ("value": "a", "b", "clear") or cycle it',
+    step: 'Step frames ("delta", default 1)',
+    setAudioTrack: 'Select audio track by "index" or by language/name "value", or cycle',
+    setSubtitleTrack: 'Select subtitle track by "index" or by language/name "value"'
+  };
+  for (const [act, description] of Object.entries(forwardedActions)) {
+    registry.register(act, {
+      description,
+      execute: async (payload, { window }) => {
+        forwardToRenderer(window, payload);
+        return {};
+      }
+    });
+  }
 
   return registry;
 }
@@ -531,12 +567,20 @@ function startAiControlServer(port = 4500, containerOrServices, customRegistry =
       });
     }
 
-    // 4. GET /api/stream (Delegated to dedicated StreamProcessManager)
+    // 4. Internal media routes require the per-session token handed to the renderer over IPC.
+    //    The renderer's requests look like any cross-site / null-origin page, so headers alone can't
+    //    tell them apart from a hostile website (e.g. a sandboxed iframe).
+    if (isMediaRoute && !isValidMediaToken(urlObj.searchParams.get('token'))) {
+      logger.warn(`Blocked ${pathname} request without a valid media token`);
+      return sendJson(res, 403, { ok: false, error: 'Missing or invalid media token' });
+    }
+
+    // 4a. GET /api/stream (Delegated to dedicated StreamProcessManager)
     if (req.method === 'GET' && pathname === '/api/stream') {
       return stream.handleStreamRequest(urlObj, req, res, media);
     }
 
-    // 5. GET /api/thumb (Delegated to dedicated StreamProcessManager)
+    // 4b. GET /api/thumb (Delegated to dedicated StreamProcessManager)
     if (req.method === 'GET' && pathname === '/api/thumb') {
       return stream.handleThumbRequest(urlObj, req, res, media);
     }
@@ -572,6 +616,11 @@ function startAiControlServer(port = 4500, containerOrServices, customRegistry =
           return sendJson(res, 400, { ok: false, error: 'Missing required "action" field in payload' });
         }
         payload.action = action;
+
+        // Fields that only the server itself may fill in (after validating paths) — never accept them from callers.
+        delete payload.resolved;
+        delete payload.resolvedItems;
+        delete payload.resolvedFolder;
 
         // Dispatch via Command Registry
         const result = await commandRegistry.execute(action, payload, services);

@@ -15,3 +15,7 @@ export_all.bat
 export_conversation.ps1
 export_conversation.py
 export_notebooklm.ps1
+_backup_before_cleanup/
+tests/last-test-output.txt
+dist-build-log.txt
+CLAUDE.md

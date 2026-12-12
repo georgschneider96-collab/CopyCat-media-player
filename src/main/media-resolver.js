@@ -686,7 +686,9 @@ function probeMediaFile(filePath) {
                   }
                 }
               }
-            } catch {}
+            } catch (err) {
+              logger.debug(`Subtitle language detection failed for track ${st.index}:`, err.message);
+            }
           }
         }
 
@@ -840,9 +842,10 @@ function isSensitivePath(targetPath) {
     return true;
   }
 
-  // 4. NTFS Alternate Data Streams (e.g. C:\Videos\movie.mp4:hidden.exe)
+  // 4. NTFS Alternate Data Streams (e.g. C:\Videos\movie.mp4:hidden.exe).
+  //    Only meaningful on Windows; on other systems ':' is an ordinary file-name character.
   const withoutDrive = resolved.replace(/^[a-zA-Z]:/, '');
-  if (withoutDrive.includes(':')) {
+  if (process.platform === 'win32' && withoutDrive.includes(':')) {
     return true;
   }
 

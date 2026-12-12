@@ -4,9 +4,9 @@
 (() => {
   'use strict';
 
-  const api = window.copycat || window.vlcopycat;
+  const api = window.copycat;
   const ICONS = window.VLC_ICONS;
-  const HELPERS = window.CopyCatHelpers || window.VLC_HELPERS || {};
+  const HELPERS = window.CopyCatHelpers || {};
   const AUDIO_MODULE = window.CopyCatAudioEngine || {};
   const SUBTITLE_MODULE = window.CopyCatSubtitleEngine || {};
   const SIDEBAR_LIB = window.CopyCatSidebarLibrary || {};
@@ -45,13 +45,7 @@
   };
 
   function escapeHtml(str) {
-    if (str === null || str === undefined) return '';
-    return String(str)
-      .replace(/&/g, '&amp;')
-      .replace(/</g, '&lt;')
-      .replace(/>/g, '&gt;')
-      .replace(/"/g, '&quot;')
-      .replace(/'/g, '&#039;');
+    return HELPERS.escapeHtml(str);
   }
 
   const ACTION_DEFINITIONS = HOTKEY_ENGINE.ACTION_DEFINITIONS || [];
@@ -158,7 +152,7 @@
     subBgStyle: 'shadow',      // 'shadow' | 'box-translucent' | 'box-solid'
     speedChipsVisible: ['0.5', '0.75', '1', '1.25', '1.5', '2'],
     skipMode: 'prompt',        // 'prompt' | 'never' | 'skip_ending' | 'skip_all'
-    aniSkipEnabled: true,      // Auto-query AniSkip when local videos lack embedded chapters
+    aniSkipEnabled: false,     // Opt-in: auto-query AniSkip when local videos lack embedded chapters
     chaptersSource: 'none',    // 'none' | 'embedded' | 'aniskip'
     watchedQueuePaths: [],     // File paths of items watched in Queue
     currentChapters: [],
@@ -189,6 +183,7 @@
     wasPlayingBeforeMinimize: false,
     bossKeySuppressedResume: false,
     aiPort: 4500,
+    mediaToken: '',
     hoveringTopBar: false,
     hoveringBottomBar: false,
     hoveringLeftSidebar: false,
@@ -1360,7 +1355,7 @@
     streamThumbLoading = true;
     lastStreamThumbSec = sec;
     streamThumbImg.src =
-      `http://127.0.0.1:${state.aiPort}/api/thumb?path=${encodeURIComponent(item.filePath)}&t=${sec.toFixed(1)}`;
+      `http://127.0.0.1:${state.aiPort}/api/thumb?path=${encodeURIComponent(item.filePath)}&t=${sec.toFixed(1)}&token=${encodeURIComponent(state.mediaToken || '')}`;
   }
 
   let thumbDebounceTimer = null;
@@ -1448,17 +1443,7 @@
 
   // ==================== UTILITIES ====================
   function formatTime(sec, forceHours = false) {
-    if (!Number.isFinite(sec) || sec < 0) sec = 0;
-    const total = Math.floor(sec);
-    const hrs = Math.floor(total / 3600);
-    const mins = Math.floor((total % 3600) / 60);
-    const secs = total % 60;
-    const mm = String(mins).padStart(2, '0');
-    const ss = String(secs).padStart(2, '0');
-    if (hrs > 0 || forceHours) {
-      return `${hrs}:${mm}:${ss}`;
-    }
-    return `${mm}:${ss}`;
+    return HELPERS.formatTime(sec, forceHours);
   }
 
   let toastTimer = null;
@@ -1656,7 +1641,9 @@
     };
     try {
       localStorage.setItem(STORAGE_KEY, JSON.stringify(data));
-    } catch {}
+    } catch (err) {
+      console.warn('[CopyCat] Could not save preferences:', err && err.message);
+    }
   }
 
   function loadPreferences() {
@@ -1729,7 +1716,7 @@
       if (typeof d.aniSkipEnabled === 'boolean') {
         state.aniSkipEnabled = d.aniSkipEnabled;
       } else {
-        state.aniSkipEnabled = true;
+        state.aniSkipEnabled = false;
       }
       state.watchedQueuePaths = [];
       if (Array.isArray(d.watchedQueuePaths)) {
@@ -1773,7 +1760,9 @@
       } else if (d.accentKey && ACCENT_PRESETS[d.accentKey]) {
         applyAccent(d.accentKey, false);
       }
-    } catch {}
+    } catch (err) {
+      console.warn('[CopyCat] Could not load saved preferences, using defaults:', err && err.message);
+    }
   }
 
   function syncSwitchesUI() {
@@ -1867,7 +1856,7 @@
     };
     state.speedChipsVisible = ['0.5', '0.75', '1', '1.25', '1.5', '2'];
     state.skipMode = 'prompt';
-    state.aniSkipEnabled = true;
+    state.aniSkipEnabled = false;
     state.watchedQueuePaths = [];
     state.stopAfterCurrent = false;
     if (!state.settings) state.settings = {};
@@ -2056,6 +2045,7 @@
     if (audioPath) {
       params.set('audio', audioPath);
     }
+    params.set('token', state.mediaToken || '');
     return `http://127.0.0.1:${state.aiPort}/api/stream?${params.toString()}`;
   }
 
@@ -2910,6 +2900,7 @@
       DRAWER_QUEUE.attachQueueRowDrag(row, item, fromIdx, {
         elements: el,
         state,
+        onPlayQueueItem: loadQueueItemAtIndex,
         onMoveQueueItem: moveQueueItem,
         syncSidebarAutoCollapse
       });
@@ -2954,12 +2945,14 @@
       DRAWER_QUEUE.renderRightDrawer({
         elements: el,
         state,
-        formatTime,
+        helpers: {
+          formatTime,
+          setupLibItemScroller
+        },
         getCurrentItem,
-        loadQueueItemAtIndex,
-        toggleWatchedQueuePath,
-        removeQueueItem,
-        setupLibItemScroller,
+        onPlayQueueItem: loadQueueItemAtIndex,
+        onToggleWatched: toggleWatchedQueuePath,
+        onRemoveQueueItem: removeQueueItem,
         onSelectBookmark: async (bm) => {
           const current = getCurrentItem();
           if (!current || current.filePath !== bm.filePath) {
@@ -4780,9 +4773,9 @@
         toggleGhostMode(cmd.value);
         break;
       case 'abLoop':
-        if (cmd.action === 'a') setAbLoopPoint('A');
-        else if (cmd.action === 'b') setAbLoopPoint('B');
-        else if (cmd.action === 'clear') clearAbLoop();
+        if (String(cmd.value).toLowerCase() === 'a') setAbLoopPoint('A');
+        else if (String(cmd.value).toLowerCase() === 'b') setAbLoopPoint('B');
+        else if (String(cmd.value).toLowerCase() === 'clear') clearAbLoop();
         else cycleAbLoop();
         break;
       case 'step':
@@ -5012,6 +5005,7 @@
         state.alwaysOnTop = initWs.alwaysOnTop;
       }
       state.aiPort = initWs.aiPort || 4500;
+      if (typeof initWs.mediaToken === 'string') state.mediaToken = initWs.mediaToken;
       state.hasFfmpeg = Boolean(initWs.hasFfmpeg);
       updateChromeSolidity();
     }
@@ -5241,6 +5235,7 @@
         }
       }
       if (typeof ws.hasFfmpeg === 'boolean') state.hasFfmpeg = ws.hasFfmpeg;
+      if (typeof ws.mediaToken === 'string' && ws.mediaToken) state.mediaToken = ws.mediaToken;
       if (ws.aiPort && ws.aiPort !== state.aiPort) {
         state.aiPort = ws.aiPort;
         el.aiEndpointBox.textContent =
@@ -6600,9 +6595,10 @@ Invoke-RestMethod -Uri "http://127.0.0.1:4500/api/control" -Method Post -Content
 
     if (el.btnInstallAiSkill) {
       el.btnInstallAiSkill.addEventListener('click', async () => {
-        if (!api.installAiIntegration) return;
+        if (!api.setDefaultPlayer) return;
         showToast('Installing AI Skill & CLI command...');
-        const res = await api.installAiIntegration();
+        // The registration script installs the skill and the CLI command together with the associations.
+        const res = await api.setDefaultPlayer();
         if (res && res.ok) {
           showToast('AI Skill "copycat-player" and CLI "copycat" installed!');
         } else {

@@ -11,33 +11,51 @@ $ErrorActionPreference = 'SilentlyContinue'
 $appDir = Split-Path -Parent $PSScriptRoot
 if (-not $appDir) { $appDir = (Resolve-Path (Join-Path $PSScriptRoot "..")).Path }
 $copycatExe = Join-Path $appDir "CopyCat.exe"
-$launcherExe = if (Test-Path $copycatExe) { $copycatExe } else { Join-Path $appDir "Launch_CopyCat.exe" }
+$launcherExe = $copycatExe
+
+# The player listens on 4500, or on the next free port up to 4510 if 4500 is taken.
+$script:BridgeBase = $null
 
 function Test-AiBridge {
-    try {
-        $res = Invoke-RestMethod -Uri "http://127.0.0.1:4500/api/status" -TimeoutSec 1 -ErrorAction Stop
-        return ($res -and $res.app -match "CopyCat")
-    } catch {
-        return $false
+    foreach ($port in 4500..4510) {
+        try {
+            $res = Invoke-RestMethod -Uri "http://127.0.0.1:$port/api/status" -TimeoutSec 1 -ErrorAction Stop
+            if ($res -and $res.app -match "CopyCat") {
+                $script:BridgeBase = "http://127.0.0.1:$port"
+                return $true
+            }
+        } catch {}
     }
+    return $false
 }
 
 function Send-AiCommand([hashtable]$payload) {
+    if (-not $script:BridgeBase) { return $false }
     try {
         $json = $payload | ConvertTo-Json -Compress
-        $res = Invoke-RestMethod -Uri "http://127.0.0.1:4500/api/control" -Method Post -Body $json -ContentType "application/json" -TimeoutSec 2 -ErrorAction Stop
+        $res = Invoke-RestMethod -Uri "$script:BridgeBase/api/control" -Method Post -Body $json -ContentType "application/json" -TimeoutSec 2 -ErrorAction Stop
         return $res.ok
     } catch {
         return $false
     }
 }
 
+# Stop only CopyCat's own processes (never every Electron app on the PC).
+function Stop-CopyCatProcesses {
+    $root = [System.IO.Path]::GetFullPath($appDir).TrimEnd('\') + '\'
+    Get-Process -ErrorAction SilentlyContinue | Where-Object {
+        $_.Path -and $_.Path.StartsWith($root, [System.StringComparison]::OrdinalIgnoreCase)
+    } | Stop-Process -Force -ErrorAction SilentlyContinue
+}
+
 if ($Close) {
     if (Test-AiBridge) {
         Send-AiCommand @{ action = "close" } | Out-Null
-        Start-Sleep -Milliseconds 500
+        Start-Sleep -Milliseconds 800
     }
-    Stop-Process -Name electron -Force -ErrorAction SilentlyContinue
+    if (Test-AiBridge) {
+        Stop-CopyCatProcesses
+    }
     Write-Host "SUCCESS: CopyCat media player closed." -ForegroundColor Green
     exit 0
 }
@@ -66,7 +84,7 @@ if (Test-AiBridge) {
     exit 0
 }
 
-# 2. Player is not running. Launch via Launch_CopyCat.exe (which handles desktop redirect to WinSta0\Default)
+# 2. Player is not running. Launch via CopyCat.exe (which handles desktop redirect to WinSta0\Default)
 if (Test-Path $launcherExe) {
     if ($FilePath) {
         Start-Process -FilePath $launcherExe -ArgumentList "`"$FilePath`""

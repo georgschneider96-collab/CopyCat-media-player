@@ -5,6 +5,7 @@ const { ipcMain, dialog, shell, clipboard, nativeImage, app } = require('electro
 const path = require('path');
 const fs = require('fs');
 const { createLogger } = require('./logger');
+const { getMediaToken } = require('./media-token');
 
 const logger = createLogger('IPC');
 
@@ -211,6 +212,7 @@ const IPC_HANDLERS = {
         minimized: win?.isMinimized() || false,
         alwaysOnTop: window.getUserAlwaysOnTop(),
         aiPort: window.getPort(),
+        mediaToken: getMediaToken(),
         hasFfmpeg: media.hasFfmpeg()
       };
     }
@@ -446,7 +448,9 @@ const IPC_HANDLERS = {
           if (m && m[1]) {
             return { streamUrl: m[1].trim() };
           }
-        } catch {}
+        } catch (err) {
+          logger.warn('Could not read dropped internet shortcut:', err.message);
+        }
       }
 
       if (!collectedMediaItems.length) return null;
@@ -467,7 +471,11 @@ const IPC_HANDLERS = {
   'fs:readSubtitle': {
     type: 'handle',
     description: 'Read UTF-8 content of subtitle file',
-    validate: (subPath) => pathExists(subPath),
+    validate: (subPath) => {
+      if (!pathExists(subPath)) return false;
+      const { SUB_EXTENSIONS, isSensitivePath } = require('./media-resolver');
+      return SUB_EXTENSIONS.includes(path.extname(subPath).toLowerCase()) && !isSensitivePath(subPath);
+    },
     handler: (_deps, _evt, subPath) => {
       try {
         return {
@@ -542,14 +550,6 @@ const IPC_HANDLERS = {
   'app:setDefaultPlayer': {
     type: 'handle',
     description: 'Register file associations for CopyCat media player',
-    handler: ({ session }) => {
-      return session.registerAssociations(process.execPath);
-    }
-  },
-
-  'app:installAiIntegration': {
-    type: 'handle',
-    description: 'Install Antigravity skill & PATH commands',
     handler: ({ session }) => {
       return session.registerAssociations(process.execPath);
     }

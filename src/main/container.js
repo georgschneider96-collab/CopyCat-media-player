@@ -3,6 +3,7 @@
 
 const { app } = require('electron');
 const { createLogger } = require('./logger');
+const { getMediaToken } = require('./media-token');
 const mediaResolver = require('./media-resolver');
 const sessionModule = require('./session');
 const updaterModule = require('./updater');
@@ -220,6 +221,7 @@ class WindowManager {
       minimized: this.mainWindow.isMinimized(),
       alwaysOnTop: this.userAlwaysOnTop,
       aiPort: this.aiServerPort,
+      mediaToken: getMediaToken(),
       hasFfmpeg: mediaResolver.hasFfmpeg()
     });
   }

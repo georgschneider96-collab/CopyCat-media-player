@@ -178,11 +178,10 @@ function createDesktopShortcut() {
       const shortcutPath = getDesktopShortcutPath();
       const icoPath = path.join(rootDir, 'assets', 'icon.ico');
       const copycatExe = path.join(rootDir, 'CopyCat.exe');
-      const exeLauncher = path.join(rootDir, 'Launch_CopyCat.exe');
       const isPackaged = Boolean(app && app.isPackaged);
       const targetPath = isPackaged 
         ? process.execPath 
-        : (fs.existsSync(copycatExe) ? copycatExe : (fs.existsSync(exeLauncher) ? exeLauncher : path.join(rootDir, 'Launch_CopyCat.bat')));
+        : (fs.existsSync(copycatExe) ? copycatExe : path.join(rootDir, 'Launch_CopyCat.bat'));
       const workingDir = isPackaged ? path.dirname(process.execPath) : rootDir;
       const iconLocation = fs.existsSync(icoPath) ? `${icoPath},0` : `${targetPath},0`;
 
