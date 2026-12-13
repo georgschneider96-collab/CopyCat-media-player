@@ -1,6 +1,6 @@
 # CopyCat media player — AI Assistant Context & Architecture Guide
 
-> **Purpose of this file:** Give AI assistants and contributors a clear overview of how **CopyCat media player (v1.4.1 — "Back to the Roots")** is structured, how its renderer and main-process modules interact, and how to control a running player via its local HTTP API.
+> **Purpose of this file:** Give AI assistants and contributors a clear overview of how **CopyCat media player (v1.4.2 — "Back to the Roots")** is structured, how its renderer and main-process modules interact, and how to control a running player via its local HTTP API.
 
 ---
 
@@ -14,6 +14,7 @@ No frontend bundler is required: main-process code lives in `src/main/`, the pla
 CopyCat media player/
 ├── LICENSE, THIRD_PARTY_NOTICES.md, licenses/   # MIT license & bundled third-party notices
 ├── README.md                       # Project overview, features, shortcuts & setup
+├── CHANGELOG.md                    # What changed in each version
 ├── AI_CONTEXT.md                   # Technical architecture & local HTTP API guide
 ├── package.json                    # App manifest, scripts & electron-builder config
 ├── main.js                         # Main process entry: GPU flags, single-instance lock, media:/// protocol
@@ -89,7 +90,7 @@ While CopyCat media player is running, it hosts a local JSON HTTP server on `127
   ```json
   {
     "app": "CopyCat media player",
-    "version": "1.4.1",
+    "version": "1.4.2",
     "playing": true,
     "title": "example.mp4",
     "filePath": "C:\\Videos\\example.mp4",

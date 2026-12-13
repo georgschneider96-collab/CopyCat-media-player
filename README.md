@@ -4,7 +4,7 @@
 
 # CopyCat Media Player
 
-**v1.4.1 — Back to the Roots**
+**v1.4.2 — Back to the Roots**
 
 **A focused, lightweight desktop media player for Windows.**  
 *Built on Electron, HTML5 Video/Canvas, FFmpeg/FFprobe, and the Web Audio API — bringing Juxtopposed's VLC redesign concept to life with a modular playback core, HLS/direct streaming, multi-track audio and subtitle handling, chapter & anime skip tools, and a local HTTP automation API.*
@@ -101,8 +101,8 @@ Run `Unregister_CopyCat.cmd` (or `bin\unregister_associations.ps1`) to remove th
 
 ### Option 1: Standalone Installer or Portable Executable (Recommended)
 Download the latest release binaries from [GitHub Releases](https://github.com/georgschneider96-collab/CopyCat-media-player/releases/latest):
-- **`CopyCat-media-player-Setup-1.4.1.exe`**: Windows installer with file associations and desktop/start-menu shortcuts.
-- **`CopyCat-media-player-1.4.1-portable.exe`**: Zero-install standalone portable executable.
+- **`CopyCat-media-player-Setup-1.4.2.exe`**: Windows installer with file associations and desktop/start-menu shortcuts.
+- **`CopyCat-media-player-1.4.2-portable.exe`**: Zero-install standalone portable executable.
 - **`SHA256SUMS.txt`**: Companion SHA-256 verification manifest used by CopyCat's built-in updater.
 
 ### Option 2: Run from Source
@@ -146,6 +146,7 @@ npm run dist:portable
 CopyCat media player/
 ├── LICENSE, THIRD_PARTY_NOTICES.md, licenses/   # MIT license & bundled third-party notices
 ├── README.md                       # Project overview, features, shortcuts & setup
+├── CHANGELOG.md                    # What changed in each version
 ├── AI_CONTEXT.md                   # Technical architecture & local HTTP API guide
 ├── package.json                    # App manifest, scripts & electron-builder config
 ├── main.js                         # Main process entry: GPU flags, single-instance lock, media:/// protocol

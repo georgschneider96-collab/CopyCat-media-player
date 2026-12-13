@@ -4047,6 +4047,24 @@ Dialogue: 0,0:00:10.00,0:00:12.50,Default,,0,0,0,,{\\i1}Italic text{\\i0} normal
     assert(fs.existsSync(require('url').fileURLToPath(APP_PAGE_URL)), 'the IPC sender check points at the real page');
   });
 
+  runTest('Version number is the same everywhere it is written, and CHANGELOG.md has an entry for it', () => {
+    const read = (rel) => fs.readFileSync(path.join(projectRoot, rel), 'utf8');
+    const version = JSON.parse(read('package.json')).version;
+    assert(/^\d+\.\d+\.\d+$/.test(version), 'package.json version is MAJOR.MINOR.PATCH');
+    const lock = JSON.parse(read('package-lock.json'));
+    assert.strictEqual(lock.version, version, 'package-lock.json version');
+    assert.strictEqual(lock.packages[''].version, version, 'package-lock.json root package version');
+    assert(read('src/main/server.js').includes(`let appVersion = '${version}';`), 'server.js fallback version');
+    assert(read('src/renderer/index.html').includes(`Current: v${version}<`), 'index.html update card placeholder');
+    const readme = read('README.md');
+    assert(readme.includes(`**v${version} — `), 'README version header');
+    assert(readme.includes(`CopyCat-media-player-Setup-${version}.exe`), 'README installer name');
+    assert(readme.includes(`CopyCat-media-player-${version}-portable.exe`), 'README portable name');
+    const aiContext = read('AI_CONTEXT.md');
+    assert(aiContext.includes(`(v${version} — `) && aiContext.includes(`"version": "${version}"`), 'AI_CONTEXT.md version');
+    assert(new RegExp(`^## ${version.replace(/\./g, '\\.')}\\b`, 'm').test(read('CHANGELOG.md')), 'CHANGELOG.md entry for this version');
+  });
+
   console.log('\n====================================================');
   console.log(`   Test Summary: ${passedTests} / ${totalTests} passed`);
   console.log('====================================================\n');

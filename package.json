@@ -1,7 +1,7 @@
 {
   "name": "copycat-media-player",
   "productName": "CopyCat media player",
-  "version": "1.4.1",
+  "version": "1.4.2",
   "description": "Standalone Windows desktop media player inspired by Juxtopposed's VLC redesign",
   "main": "main.js",
   "scripts": {

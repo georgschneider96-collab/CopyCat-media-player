@@ -1,21 +1,32 @@
+# Dependencies & build output
 node_modules/
 dist/
-*.log
-.DS_Store
-Thumbs.db
+
+# Bundled media tools (too large for the repository; packaged from bin/)
 bin/ffmpeg.exe
 bin/ffprobe.exe
+
+# Release files (built by build_release.cmd, uploaded to GitHub Releases)
+releases/
 CopyCat-media-player-*.exe
 SHA256SUMS.txt
 *.zip
+
+# Logs & test output
+*.log
+tests/last-test-output.txt
+dist-build-log.txt
+
 # Personal notes, project exports and their scripts (kept out of the repository)
 _local/
 CopyCat-*.txt
 export_*
 _backup_before_cleanup/
-tests/last-test-output.txt
-dist-build-log.txt
 CLAUDE.md
+
+# OS clutter
+.DS_Store
+Thumbs.db
 
 # Note: CopyCat.exe and bin/pip-helper.exe are compiled from bin/launcher.cs and bin/pip-helper.cs
 # by bin/build_launcher.cmd. They are kept in the repository because packaging (extraResources)

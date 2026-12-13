@@ -14,11 +14,11 @@ function redactToken(rawUrl) {
   return String(rawUrl || '').replace(/([?&]token=)[^&#]*/gi, '$1REDACTED');
 }
 
-let appVersion = '1.4.1';
+let appVersion = '1.4.2';
 try {
   const pkgPath = path.join(__dirname, '..', '..', 'package.json');
   if (fs.existsSync(pkgPath)) {
-    appVersion = JSON.parse(fs.readFileSync(pkgPath, 'utf8')).version || '1.4.1';
+    appVersion = JSON.parse(fs.readFileSync(pkgPath, 'utf8')).version || '1.4.2';
   }
 } catch (err) {
   logger.warn('Could not read the app version from package.json:', err.message);
