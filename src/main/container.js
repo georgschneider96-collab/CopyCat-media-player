@@ -74,6 +74,7 @@ class WindowManager {
     this.restoringFromPipLeave = false;
     this.lastPipBounds = null;
     this.pendingInitialMedia = null;
+    this.initialMediaPromise = null;
 
     this.latestPlayerStatus = {
       app: 'CopyCat media player',
@@ -123,15 +124,11 @@ class WindowManager {
       this.broadcastState();
       this.updateThumbar(false);
 
-      if (this.pendingInitialMedia) {
-        win.webContents.send('media:initial', this.pendingInitialMedia);
-      }
+      this._deliverPendingInitialMedia(win);
     });
 
     win.webContents.on('did-finish-load', () => {
-      if (this.pendingInitialMedia) {
-        win.webContents.send('media:initial', this.pendingInitialMedia);
-      }
+      this._deliverPendingInitialMedia(win);
     });
 
     win.on('maximize', () => this.broadcastState());
@@ -192,8 +189,39 @@ class WindowManager {
     return initial;
   }
 
+  /**
+   * Queue media opened via CLI / file association. If the page is already loaded it is sent
+   * right away; otherwise ready-to-show / did-finish-load (or media:getInitial) delivers it.
+   */
   setInitialMedia(payload) {
     this.pendingInitialMedia = payload;
+    const win = this.mainWindow;
+    if (win && !win.isDestroyed() && win.webContents && !win.webContents.isLoading()) {
+      this._deliverPendingInitialMedia(win);
+    }
+  }
+
+  /**
+   * Send pending media exactly once and forget it, so it is not ingested twice (ready-to-show
+   * and did-finish-load both fire) and not replayed when the renderer reloads. The preload
+   * buffers it, so a renderer that subscribes later still receives it.
+   */
+  _deliverPendingInitialMedia(win) {
+    if (!this.pendingInitialMedia || !win || win.isDestroyed()) return;
+    const payload = this.pendingInitialMedia;
+    this.pendingInitialMedia = null;
+    win.webContents.send('media:initial', payload);
+  }
+
+  /** Startup CLI resolution runs async; media:getInitial waits for it instead of answering "nothing". */
+  setInitialMediaPromise(promise) {
+    this.initialMediaPromise = Promise.resolve(promise)
+      .then((payload) => {
+        if (payload) this.setInitialMedia(payload);
+        return payload;
+      })
+      .catch(() => null);
+    return this.initialMediaPromise;
   }
 
   getUserAlwaysOnTop() {
@@ -341,6 +369,7 @@ function createAppContainer() {
     validateMediaProtocolUrl: mediaResolver.validateMediaProtocolUrl,
     handleMediaProtocolRequest: mediaResolver.handleMediaProtocolRequest,
     resolveCliFile: mediaResolver.resolveCliMediaFile,
+    resolveCliFileAsync: mediaResolver.resolveCliMediaFileAsync,
     MEDIA_EXTENSIONS: mediaResolver.MEDIA_EXTENSIONS,
     SUB_EXTENSIONS: mediaResolver.SUB_EXTENSIONS
   };

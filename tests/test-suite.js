@@ -50,16 +50,19 @@ async function runAll() {
   const jsFiles = [
     'main.js',
     'preload.js',
-    'src/renderer-helpers.js',
-    'src/audio-engine.js',
-    'src/subtitle-engine.js',
-    'src/sidebar-library.js',
-    'src/sidebar-details.js',
-    'src/drawer-queue.js',
-    'src/chapter-engine.js',
-    'src/hotkey-engine.js',
-    'src/app.js',
-    'src/icons.js',
+    'src/renderer/renderer-helpers.js',
+    'src/renderer/audio-engine.js',
+    'src/renderer/subtitle-engine.js',
+    'src/renderer/sidebar-library.js',
+    'src/renderer/sidebar-details.js',
+    'src/renderer/drawer-queue.js',
+    'src/renderer/chapter-engine.js',
+    'src/renderer/hotkey-engine.js',
+    'src/renderer/track-language.js',
+    'src/renderer/preferences.js',
+    'src/renderer/hover-thumbnail.js',
+    'src/renderer/app.js',
+    'src/renderer/icons.js',
     'src/main/container.js',
     'src/main/logger.js',
     'src/main/ipc.js',
@@ -127,8 +130,9 @@ async function runAll() {
     const fakeRelease1 = {
       body: 'Release notes v1.3.1\n\nSHA-256: e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855\nEnjoy!'
     };
+    // A bare "SHA-256: <hash>" is not bound to a file name and is no longer trusted (CLAUDE.md 6.6).
     const hash1 = extractExpectedSha256(fakeRelease1, { name: 'CopyCat-Setup.exe' });
-    assert.strictEqual(hash1, 'e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855');
+    assert.strictEqual(hash1, null);
 
     const fakeRelease2 = {
       body: 'Check checksums:\na1b2c3d4e5f6a1b2c3d4e5f6a1b2c3d4e5f6a1b2c3d4e5f6a1b2c3d4e5f6a1b2 *CopyCat-Setup-1.3.1.exe\nother file...'
@@ -155,9 +159,10 @@ async function runAll() {
     const hashUnmatched = parseCompanionSha256(multiLineManifest, 'CopyCat-Mac-1.3.2.dmg');
     assert.strictEqual(hashUnmatched, null);
 
-    // Single-line standalone checksum file
+    // Single-line standalone checksum file: only trusted when the file is named "<asset>.sha256"
     const singleLine = '  3333333333333333333333333333333333333333333333333333333333333333  \n';
-    assert.strictEqual(parseCompanionSha256(singleLine, 'AnyName.exe'), '3333333333333333333333333333333333333333333333333333333333333333');
+    assert.strictEqual(parseCompanionSha256(singleLine, 'AnyName.exe', { assetSpecificFile: true }), '3333333333333333333333333333333333333333333333333333333333333333');
+    assert.strictEqual(parseCompanionSha256(singleLine, 'AnyName.exe'), null, 'a bare hash in a shared checksum file is not bound to the asset');
 
     // Electron Builder latest.yml containing only SHA-512 base64 must be rejected (returns null)
     const electronBuilderYamlSha512 = [
@@ -319,13 +324,14 @@ async function runAll() {
     assert.strictEqual(extractUrl('not a url'), null);
   });
 
-  runTest('fs:resolvePaths extracts streamUrl from Windows .url internet shortcuts', () => {
+  await runAsyncTest('fs:resolvePaths extracts streamUrl from Windows .url internet shortcuts', async () => {
     const { IPC_HANDLERS } = require('../src/main/ipc');
     const tmpUrlFile = path.join(os.tmpdir(), `test-shortcut-${Date.now()}.url`);
     fs.writeFileSync(tmpUrlFile, '[InternetShortcut]\r\nURL=https://jobbmintatv.pro/online/Bleach/1_evad/1_resz/\r\n', 'utf8');
     try {
       const dummyMedia = { MEDIA_EXTENSIONS: new Set(), SUB_EXTENSIONS: [] };
-      const resolved = IPC_HANDLERS['fs:resolvePaths'].handler({ media: dummyMedia }, {}, [tmpUrlFile]);
+      // The handler resolves dropped files asynchronously (the IPC wrapper awaits it).
+      const resolved = await IPC_HANDLERS['fs:resolvePaths'].handler({ media: dummyMedia }, {}, [tmpUrlFile]);
       assert(resolved, 'Should resolve .url file');
       assert.strictEqual(resolved.streamUrl, 'https://jobbmintatv.pro/online/Bleach/1_evad/1_resz/');
     } finally {
@@ -706,9 +712,7 @@ async function runAll() {
   const {
     fetchAnimeSkipTimes,
     parseAnimeTitleAndEpisode,
-    buildContiguousChapters,
-    generateFfmetadataText,
-    formatTimecodeAutocorrect
+    buildContiguousChapters
   } = require(path.join(projectRoot, 'src/main/anime-skip-resolver'));
 
   runTest('fetchAnimeSkipTimes returns exact { op, ed } structure', () => {
@@ -833,33 +837,6 @@ async function runAll() {
     assert.strictEqual(chEdited[4].title, 'Preview');
     assert.strictEqual(chEdited[4].start, 1500);
     assert.strictEqual(chEdited[4].end, 1510.17);
-  });
-
-  runTest('formatTimecodeAutocorrect cleanly autocorrects raw time inputs', () => {
-    assert.strictEqual(formatTimecodeAutocorrect('1'), '00:01', '1 -> 00:01');
-    assert.strictEqual(formatTimecodeAutocorrect('1830'), '18:30', '1830 -> 18:30');
-    assert.strictEqual(formatTimecodeAutocorrect('130'), '01:30', '130 -> 01:30');
-    assert.strictEqual(formatTimecodeAutocorrect('45'), '00:45', '45 -> 00:45');
-    assert.strictEqual(formatTimecodeAutocorrect('1:30'), '01:30', '1:30 -> 01:30');
-    assert.strictEqual(formatTimecodeAutocorrect('18.30'), '18:30', '18.30 -> 18:30');
-    assert.strictEqual(formatTimecodeAutocorrect('11830'), '01:18:30', '11830 -> 01:18:30');
-    assert.strictEqual(formatTimecodeAutocorrect('011530'), '01:15:30', '011530 -> 01:15:30');
-    assert.strictEqual(formatTimecodeAutocorrect(''), '', 'empty remains empty');
-  });
-
-  runTest('generateFfmetadataText produces valid FFMETADATA format', () => {
-    const chapters = [
-      { start: 0, end: 90, title: 'Prologue' },
-      { start: 90, end: 180, title: 'Opening' }
-    ];
-    const text = generateFfmetadataText(chapters, 'Test Episode');
-    assert(text.startsWith(';FFMETADATA1'), 'Header must be ;FFMETADATA1');
-    assert(text.includes('title=Test Episode'), 'Metadata must include title');
-    assert(text.includes('[CHAPTER]'), 'Must include [CHAPTER]');
-    assert(text.includes('TIMEBASE=1/1000'), 'Timebase must be millisecond 1/1000');
-    assert(text.includes('START=90000'), 'Opening start must be 90000ms');
-    assert(text.includes('END=180000'), 'Opening end must be 180000ms');
-    assert(text.includes('title=Opening'), 'Chapter title must be Opening');
   });
 
   // Test Group 6: Media Prober Anime Audio Language Contract
@@ -1231,7 +1208,7 @@ async function runAll() {
   });
 
   runTest('Folder Library tab contract ensures library view is default on open and handles force render when collapsed', () => {
-    const { shouldRenderLibraryList, evaluateSidebarTabSwitch } = require(path.join(projectRoot, 'src/renderer-helpers'));
+    const { shouldRenderLibraryList, evaluateSidebarTabSwitch } = require(path.join(projectRoot, 'src/renderer/renderer-helpers'));
 
     const mockState = {
       sidebarTab: 'details',
@@ -1403,142 +1380,60 @@ async function runAll() {
 
   console.log('\n--- 8. Subtitle Autoplay Preferences ---');
 
-  runTest('Subtitle autoplay settings logic prevents auto-rendering when disabled', () => {
-    function simulateMediaLoad(autoPlaySubtitles) {
-      // Simulates loadMediaItem() logic
-      const state = { autoPlaySubtitles, subEnabled: true };
-      state.subEnabled = Boolean(state.autoPlaySubtitles);
-      return state.subEnabled;
-    }
-
-    assert.strictEqual(simulateMediaLoad(true), true, 'When autoplay is enabled, subtitles turn on automatically');
-    assert.strictEqual(simulateMediaLoad(false), false, 'When autoplay is disabled, subtitles stay off on start');
+  runTest('Subtitles on load: explicit session choice, then the autoplay setting; fallback always turns them on', () => {
+    const { wantsSubtitlesOnLoad } = require(path.join(projectRoot, 'src/renderer/track-language'));
+    assert.strictEqual(wantsSubtitlesOnLoad({ userExplicitSubState: null, autoPlaySubtitles: true }), true, 'autoplay on');
+    assert.strictEqual(wantsSubtitlesOnLoad({ userExplicitSubState: null, autoPlaySubtitles: false }), false, 'autoplay off');
+    assert.strictEqual(wantsSubtitlesOnLoad({ userExplicitSubState: false, autoPlaySubtitles: true }), false, 'user turned them off this session');
+    assert.strictEqual(wantsSubtitlesOnLoad({ userExplicitSubState: true, autoPlaySubtitles: false }), true, 'user turned them on this session');
+    assert.strictEqual(wantsSubtitlesOnLoad({ userExplicitSubState: false, autoPlaySubtitles: false, needsFallback: true }), true, 'fallback subtitles win');
   });
 
   runTest('Session audio track preference persists and automatically selects matching language across autoplay/folder transitions', () => {
-    const LANG_PATTERNS = {
-      en: /en|eng|english/i,
-      ja: /ja|jpn|japanese/i,
-      de: /de|deu|ger|german|deutsch/i
-    };
-
-    function matchesLanguage(track, langCode) {
-      if (!track || !langCode || langCode === 'none') return false;
-      const pattern = LANG_PATTERNS[langCode];
-      const lang = (track.lang || track.language || '').toLowerCase();
-      const name = (track.name || track.label || track.title || '').toLowerCase();
-      if (pattern) return pattern.test(lang) || pattern.test(name);
-      return lang.includes(langCode.toLowerCase()) || name.includes(langCode.toLowerCase());
-    }
-
-    // Session state
-    const state = {
-      preferredAudioLang: 'en',
-      activeSessionAudioLang: null,
-      activeSessionAudioTrackName: null
-    };
-
-    // User explicitly selects Japanese audio in Episode 1
-    const ep1Tracks = [
-      { index: 0, name: 'English (Dub)', lang: 'eng', enabled: true },
-      { index: 1, name: 'Japanese (Original)', lang: 'jpn', enabled: false }
-    ];
-    // User switches to track 1 (Japanese)
-    state.activeSessionAudioLang = 'ja';
-    state.activeSessionAudioTrackName = ep1Tracks[1].name;
-
-    // Simulate Episode 2 loading via autoplay or folder navigation
+    const { pickPreferredAudioIndex } = require(path.join(projectRoot, 'src/renderer/track-language'));
     const ep2Tracks = [
       { index: 0, name: 'English (Dub)', lang: 'eng', enabled: true },
       { index: 1, name: 'Japanese (Original)', lang: 'jpn', enabled: false }
     ];
-
-    const prefAudio = state.activeSessionAudioLang || state.preferredAudioLang || 'en';
-    let matchIdx = -1;
-    if (state.activeSessionAudioTrackName) {
-      matchIdx = ep2Tracks.findIndex((t) => t.name && t.name.toLowerCase() === state.activeSessionAudioTrackName.toLowerCase());
-    }
-    if (matchIdx < 0) {
-      matchIdx = ep2Tracks.findIndex((t) => matchesLanguage(t, prefAudio));
-    }
-
-    assert.strictEqual(matchIdx, 1, 'Episode 2 automatically selects Japanese audio matching user session selection');
+    // The user picked the Japanese track in episode 1; episode 2 follows that choice.
+    assert.strictEqual(pickPreferredAudioIndex(ep2Tracks, { sessionTrackName: 'Japanese (Original)', preferredLang: 'en' }), 1);
+    // The remembered name wins over the language preference, and is matched case-insensitively.
+    assert.strictEqual(pickPreferredAudioIndex(ep2Tracks, { sessionTrackName: 'japanese (original)', preferredLang: 'en' }), 1);
+    // A remembered name that doesn't exist falls back to the language.
+    assert.strictEqual(pickPreferredAudioIndex(ep2Tracks, { sessionTrackName: 'Director Commentary', preferredLang: 'ja' }), 1);
+    assert.strictEqual(pickPreferredAudioIndex(ep2Tracks, { preferredLang: 'en' }), 0);
+    assert.strictEqual(pickPreferredAudioIndex(ep2Tracks, { preferredLang: 'de' }), -1, 'no German track');
+    assert.strictEqual(pickPreferredAudioIndex(ep2Tracks, { preferredLang: 'none' }), -1, '"none" keeps the default track');
+    assert.strictEqual(pickPreferredAudioIndex([], { preferredLang: 'en' }), -1);
   });
 
-  runTest('Session subtitle track preference and explicit state persist across autoplay/folder transitions', () => {
-    const LANG_PATTERNS = {
-      en: /en|eng|english/i,
-      ja: /ja|jpn|japanese/i,
-      de: /de|deu|ger|german|deutsch/i
-    };
-
-    function matchesLanguage(track, langCode) {
-      if (!track || !langCode || langCode === 'none') return false;
-      const pattern = LANG_PATTERNS[langCode];
-      const lang = (track.lang || track.language || '').toLowerCase();
-      const name = (track.name || track.label || track.title || '').toLowerCase();
-      if (pattern) return pattern.test(lang) || pattern.test(name);
-      return lang.includes(langCode.toLowerCase()) || name.includes(langCode.toLowerCase());
-    }
-
-    // Case 1: User explicitly turns subtitles OFF in Episode 1
-    const stateOff = {
-      autoPlaySubtitles: true,
-      userExplicitSubState: false, // user pressed 'C' or selected Off
-      activeSessionSubLang: 'en'
-    };
-    // Episode 2 loads
-    const ep2SubEnabled = (stateOff.userExplicitSubState !== null)
-      ? Boolean(stateOff.userExplicitSubState)
-      : Boolean(stateOff.autoPlaySubtitles);
-    assert.strictEqual(ep2SubEnabled, false, 'Subtitles stay OFF on Episode 2 when user explicitly turned them off');
-
-    // Case 2: User explicitly selects German subtitles in Episode 1
-    const stateDe = {
-      autoPlaySubtitles: true,
-      userExplicitSubState: true,
-      activeSessionSubLang: 'de'
-    };
-    const ep2SubTracks = [
+  runTest('Session subtitle track preference picks the session language, then English, then the first track', () => {
+    const { pickDialogueSubtitleTrack } = require(path.join(projectRoot, 'src/renderer/track-language'));
+    const subs = [
       { index: 0, name: 'English [ENG]', lang: 'eng' },
       { index: 1, name: 'German [GER]', lang: 'ger' },
       { index: 2, name: 'French [FRA]', lang: 'fra' }
     ];
-    const targetSubLang = stateDe.activeSessionSubLang || 'en';
-    const matchIdx = ep2SubTracks.findIndex((s) => matchesLanguage(s, targetSubLang));
-    assert.strictEqual(matchIdx, 1, 'Episode 2 automatically selects German subtitles matching user session selection');
+    assert.strictEqual(pickDialogueSubtitleTrack(subs, 'de'), subs[1], 'session language German');
+    assert.strictEqual(pickDialogueSubtitleTrack(subs, 'ja'), subs[0], 'no Japanese: English');
+    assert.strictEqual(pickDialogueSubtitleTrack(subs.slice(1), 'ja'), subs[1], 'no Japanese or English: first track');
+    assert.strictEqual(pickDialogueSubtitleTrack(subs, 'none'), subs[0]);
+    assert.strictEqual(pickDialogueSubtitleTrack([], 'de'), null);
   });
 
   runTest('probeMediaFile disposition and title inspection marks forced/insert tracks with isForced: true', () => {
-    function mapTrack(s, idx) {
-      let name = (s.tags && (s.tags.title || s.tags.TITLE || s.tags.handler_name)) || '';
-      let lang = (s.tags && (s.tags.language || s.tags.LANGUAGE)) || '';
-      const rawHandler = (s.tags && (s.tags.handler_name || s.tags.HANDLER_NAME)) || '';
-      const rawTitle = (s.tags && (s.tags.title || s.tags.TITLE)) || '';
-      const isForced = Boolean(
-        s.disposition?.forced === 1 ||
-        /insert|forced|signs/i.test(name) ||
-        /insert|forced|signs/i.test(rawTitle) ||
-        /insert|forced|signs/i.test(rawHandler)
-      );
-      return { index: idx, name, lang, isForced };
-    }
-
-    const t1 = mapTrack({ tags: { title: 'English' }, disposition: { forced: 0 } }, 0);
-    assert.strictEqual(t1.isForced, false, 'Standard dialogue track must not be marked forced');
-
-    const t2 = mapTrack({ tags: { title: 'English (Signs & Songs)' }, disposition: { forced: 0 } }, 1);
-    assert.strictEqual(t2.isForced, true, 'Signs track must be marked forced');
-
-    const t3 = mapTrack({ tags: { title: 'English [Inserts]' }, disposition: { forced: 0 } }, 2);
-    assert.strictEqual(t3.isForced, true, 'Inserts track must be marked forced');
-
-    const t4 = mapTrack({ tags: { title: 'English' }, disposition: { forced: 1 } }, 3);
-    assert.strictEqual(t4.isForced, true, 'Disposition forced = 1 must be marked forced');
+    const { classifySubtitleStream } = require(path.join(projectRoot, 'src/main/media-resolver'));
+    const sub = (tags, forced = 0) => classifySubtitleStream({ index: 2, codec_name: 'subrip', tags, disposition: { forced, default: 0 } }, 0);
+    assert.strictEqual(sub({ title: 'English', language: 'eng' }).isForced, false, 'dialogue track');
+    assert.strictEqual(sub({ title: 'English (Signs & Songs)', language: 'eng' }).isForced, true, 'signs & songs');
+    assert.strictEqual(sub({ title: 'English [Inserts]', language: 'eng' }).isForced, true, 'inserts in the title');
+    assert.strictEqual(sub({ handler_name: 'German (Forced)', language: 'deu' }).isForced, true, 'forced in the handler name');
+    assert.strictEqual(sub({ title: 'English', language: 'eng' }, 1).isForced, true, 'disposition forced = 1');
+    assert(!/\(Original\)/.test(sub({ title: 'Japanese', language: 'jpn' }).name), 'subtitle labels never get "(Original)"');
   });
 
   runTest('syncSubtitleTracksDropdown filters out forced tracks from manual dropdown options', () => {
-    const { filterDialogueSubtitleTracks } = require(path.join(projectRoot, 'src/renderer-helpers'));
+    const { filterDialogueSubtitleTracks } = require(path.join(projectRoot, 'src/renderer/renderer-helpers'));
     const probedSubtitleTracks = [
       { index: 0, name: 'English (Full)', lang: 'eng', isForced: false },
       { index: 1, name: 'English (Signs & Songs)', lang: 'eng', isForced: true },
@@ -1554,7 +1449,7 @@ async function runAll() {
   });
 
   runTest('Forced subtitle display logic renders insert cues when standard subs are OFF and toggle is ON', () => {
-    const { resolveActiveCue, findSubtitleCueAtTime } = require(path.join(projectRoot, 'src/renderer-helpers'));
+    const { resolveActiveCue } = require(path.join(projectRoot, 'src/renderer/renderer-helpers'));
 
     const testSubCues = [{ start: 10, end: 15, text: 'Hello dialogue' }];
     const testForcedCues = [{ start: 20, end: 25, text: '[On-Screen Sign Translation]' }];
@@ -1596,7 +1491,7 @@ async function runAll() {
   });
 
   runTest('renderer-helpers resolveStudioTag and naturalCompare contracts', () => {
-    const { resolveStudioTag, naturalCompare } = require(path.join(projectRoot, 'src/renderer-helpers'));
+    const { resolveStudioTag, naturalCompare } = require(path.join(projectRoot, 'src/renderer/renderer-helpers'));
     assert.strictEqual(resolveStudioTag({ artist: 'Kyoto Animation' }), 'Kyoto Animation');
     assert.strictEqual(resolveStudioTag({ publisher: 'Toho' }), 'Toho');
     assert.strictEqual(resolveStudioTag({ copyright: 'Studio Ghibli' }), 'Studio Ghibli');
@@ -1613,7 +1508,7 @@ async function runAll() {
       sanitizeQueueForStorage,
       sanitizeMediaItemForStorage,
       sanitizeHistoryForStorage
-    } = require(path.join(projectRoot, 'src/renderer-helpers'));
+    } = require(path.join(projectRoot, 'src/renderer/renderer-helpers'));
 
     // 1. sanitizeFolderForStorage
     const heavyFolder = {
@@ -1689,7 +1584,7 @@ async function runAll() {
   });
 
   runTest('AudioEngine contract: volume clamping, EQ presets, and DSP controls', () => {
-    const { AudioEngine, EQ_PRESETS, createAudioEngine } = require(path.join(projectRoot, 'src/audio-engine'));
+    const { AudioEngine, EQ_PRESETS, createAudioEngine } = require(path.join(projectRoot, 'src/renderer/audio-engine'));
     assert(typeof AudioEngine === 'function');
     assert(typeof createAudioEngine === 'function');
 
@@ -1725,7 +1620,7 @@ async function runAll() {
       parseSubtitles,
       detectSubtitleLanguage,
       createSubtitleEngine
-    } = require(path.join(projectRoot, 'src/subtitle-engine'));
+    } = require(path.join(projectRoot, 'src/renderer/subtitle-engine'));
 
     assert(typeof SubtitleEngine === 'function');
     assert(typeof createSubtitleEngine === 'function');
@@ -1813,7 +1708,7 @@ Dialogue: 0,0:00:10.00,0:00:12.50,Default,,0,0,0,,{\\i1}Italic text{\\i0} normal
       setupLibItemScroller,
       renderSidebarShortcuts,
       renderLibraryList
-    } = require(path.join(projectRoot, 'src/sidebar-library'));
+    } = require(path.join(projectRoot, 'src/renderer/sidebar-library'));
 
     assert(typeof pathsMatch === 'function');
     assert(typeof updateFolderCrumb === 'function');
@@ -1868,7 +1763,7 @@ Dialogue: 0,0:00:10.00,0:00:12.50,Default,,0,0,0,,{\\i1}Italic text{\\i0} normal
       formatTime,
       extractEmbeddedShowInfo,
       generateVideoDetailsHtml
-    } = require(path.join(projectRoot, 'src/sidebar-details'));
+    } = require(path.join(projectRoot, 'src/renderer/sidebar-details'));
 
     assert(typeof formatBitrate === 'function');
     assert(typeof formatFileSize === 'function');
@@ -2002,7 +1897,7 @@ Dialogue: 0,0:00:10.00,0:00:12.50,Default,,0,0,0,,{\\i1}Italic text{\\i0} normal
       attachQueueRowDrag,
       syncHistoryBadge,
       renderRightDrawer
-    } = require(path.join(projectRoot, 'src/drawer-queue'));
+    } = require(path.join(projectRoot, 'src/renderer/drawer-queue'));
 
     assert(typeof formatTime === 'function');
     assert(typeof formatHistorySubtitle === 'function');
@@ -2073,7 +1968,6 @@ Dialogue: 0,0:00:10.00,0:00:12.50,Default,,0,0,0,,{\\i1}Italic text{\\i0} normal
     const {
       formatTime,
       classifySegments,
-      findChapterAtTime,
       getAdjacentChapter,
       seekToChapter,
       evaluateSegmentSkip,
@@ -2081,11 +1975,10 @@ Dialogue: 0,0:00:10.00,0:00:12.50,Default,,0,0,0,,{\\i1}Italic text{\\i0} normal
       undoSegmentSkip,
       checkSegmentSkip,
       triggerCurrentSegmentSkip
-    } = require(path.join(projectRoot, 'src/chapter-engine'));
+    } = require(path.join(projectRoot, 'src/renderer/chapter-engine'));
 
     assert(typeof formatTime === 'function');
     assert(typeof classifySegments === 'function');
-    assert(typeof findChapterAtTime === 'function');
     assert(typeof getAdjacentChapter === 'function');
     assert(typeof seekToChapter === 'function');
     assert(typeof evaluateSegmentSkip === 'function');
@@ -2131,10 +2024,7 @@ Dialogue: 0,0:00:10.00,0:00:12.50,Default,,0,0,0,,{\\i1}Italic text{\\i0} normal
     assert.strictEqual(genSegments[1].type, 'ending');
     assert.strictEqual(genSegments[1].hasAfterCredits, true);
 
-    // 3. findChapterAtTime & getAdjacentChapter
-    const currentCh = findChapterAtTime(sampleChapters, 100);
-    assert.strictEqual(currentCh.title, 'Opening: The Hero');
-    assert.strictEqual(findChapterAtTime(sampleChapters, 2000), null);
+    // 3. getAdjacentChapter
 
     const nextCh = getAdjacentChapter(sampleChapters, 100, 'next');
     assert.strictEqual(nextCh.title, 'Episode Content');
@@ -2272,9 +2162,8 @@ Dialogue: 0,0:00:10.00,0:00:12.50,Default,,0,0,0,,{\\i1}Italic text{\\i0} normal
       getRecordingState,
       setRecordingState,
       cancelRecording,
-      syncHotkeyInputsUI,
-      renderHotkeysTable
-    } = require(path.join(projectRoot, 'src/hotkey-engine'));
+      syncHotkeyInputsUI
+    } = require(path.join(projectRoot, 'src/renderer/hotkey-engine'));
 
     // 1. Exposes all required functions & definitions
     assert(DEFAULT_HOTKEY_SETTINGS && typeof DEFAULT_HOTKEY_SETTINGS === 'object');
@@ -2361,9 +2250,9 @@ Dialogue: 0,0:00:10.00,0:00:12.50,Default,,0,0,0,,{\\i1}Italic text{\\i0} normal
   });
 
   runTest('Renderer module state synchronization, DSP parameters & lifecycle contracts', () => {
-    const { createAudioEngine } = require(path.join(projectRoot, 'src/audio-engine'));
-    const { createSubtitleEngine } = require(path.join(projectRoot, 'src/subtitle-engine'));
-    const { hideSkipSegmentPrompt, showSkipSegmentPrompt } = require(path.join(projectRoot, 'src/chapter-engine'));
+    const { createAudioEngine } = require(path.join(projectRoot, 'src/renderer/audio-engine'));
+    const { createSubtitleEngine } = require(path.join(projectRoot, 'src/renderer/subtitle-engine'));
+    const { hideSkipSegmentPrompt, showSkipSegmentPrompt } = require(path.join(projectRoot, 'src/renderer/chapter-engine'));
 
     // 1. AudioEngine DSP parameter synchronization
     const audioEngine = createAudioEngine();
@@ -2846,94 +2735,47 @@ Dialogue: 0,0:00:10.00,0:00:12.50,Default,,0,0,0,,{\\i1}Italic text{\\i0} normal
     assert.strictEqual(chapters[1].title, 'Opening');
     assert.strictEqual(chapters[3].title, 'Ending');
     assert.strictEqual(chapters[4].title, 'Credits');
-    const ffmetadata = animeSkipResolver.generateFfmetadataText(chapters, 'Bleach Ep 1');
-    assert(ffmetadata.includes('title=Opening'));
-    assert(ffmetadata.includes('title=Ending'));
-    assert(ffmetadata.includes('title=Credits'));
   });
 
-  await runAsyncTest('Renderer playback lifecycle & idle cleanup contract', async () => {
-    // 1. Idle reset lifecycle contract
-    let hlsDestroyed = false;
-    let streamStopped = false;
-    const mockHls = {
-      destroy: () => { hlsDestroyed = true; }
-    };
-    let activeHls = mockHls;
-    const state = {
-      hls: mockHls,
-      currentItem: { name: 'Episode 1' },
-      scrubPreviewTime: 45.2,
-      streamMode: true,
-      streamOffset: 12.0
-    };
-    let seekTimer = setTimeout(() => {}, 5000);
-    let deltaTimer = setTimeout(() => {}, 5000);
-    const mockEl = {
-      video: { src: 'blob:stream', removeAttribute: (attr) => { if (attr === 'src') mockEl.video.src = ''; } },
-      thumbVideo: { src: 'blob:stream', removeAttribute: (attr) => { if (attr === 'src') mockEl.thumbVideo.src = ''; } }
-    };
-    const mockApi = {
-      stopStream: async () => { streamStopped = true; }
-    };
-
-    const resetPlayerContract = async () => {
-      if (activeHls) {
-        try { activeHls.destroy(); } catch {}
-        activeHls = null;
-      }
-      state.hls = null;
-      if (seekTimer) {
-        clearTimeout(seekTimer);
-        seekTimer = null;
-      }
-      if (deltaTimer) {
-        clearTimeout(deltaTimer);
-        deltaTimer = null;
-      }
-      state.scrubPreviewTime = null;
-      if (mockApi && mockApi.stopStream) {
-        try { await mockApi.stopStream(); } catch {}
-      }
-      mockEl.video.removeAttribute('src');
-      mockEl.thumbVideo.removeAttribute('src');
-      state.currentItem = null;
-      state.streamMode = false;
-      state.streamOffset = 0;
-    };
-
-    await resetPlayerContract();
-    assert.strictEqual(hlsDestroyed, true, 'Must destroy active HLS on idle reset');
-    assert.strictEqual(activeHls, null, 'activeHls must be null');
-    assert.strictEqual(state.hls, null, 'state.hls must be null');
-    assert.strictEqual(seekTimer, null, 'Seek timer must be cleared');
-    assert.strictEqual(deltaTimer, null, 'Delta timer must be cleared');
-    assert.strictEqual(state.scrubPreviewTime, null, 'Scrub preview time must be reset');
-    assert.strictEqual(mockEl.video.src, '', 'Video src must be cleared');
-    assert.strictEqual(mockEl.thumbVideo.src, '', 'Thumb video src must be cleared');
-    assert.strictEqual(streamStopped, true, 'stopStream must be invoked');
-    assert.strictEqual(state.currentItem, null, 'currentItem must be null');
-
-    // 2. Resilience against missing or throwing stopStream
-    const faultyApi = { stopStream: () => Promise.reject(new Error('IPC disconnected')) };
-    await assert.doesNotThrow(async () => {
-      if (faultyApi && faultyApi.stopStream) {
-        try { await faultyApi.stopStream(); } catch {}
-      }
-    }, 'Must not throw if stopStream fails during idle cleanup');
+  runTest('Renderer playback lifecycle: resetPlayerToIdle releases everything a playing file holds', () => {
+    // resetPlayerToIdle is DOM-bound, so this checks the real function body (not a copy of it).
+    const appSource = fs.readFileSync(path.join(projectRoot, 'src/renderer/app.js'), 'utf8');
+    const start = appSource.indexOf('async function resetPlayerToIdle()');
+    const body = appSource.slice(start, appSource.indexOf('\n  async function loadMediaItem(', start));
+    assert(start !== -1 && body.length > 200, 'resetPlayerToIdle exists');
+    const steps = [
+      'const resetGen = ++loadGeneration;', 'destroyActiveHls();', 'clearTimeout(streamSeekDebounceTimer);',
+      'clearTimeout(deltaSeekDebounceTimer);', 'state.scrubPreviewTime = null;', 'try { await api.stopStream(); } catch {}',
+      'if (resetGen !== loadGeneration) return;', "el.video.removeAttribute('src');", 'hoverThumbs.setVideoSource(null);',
+      'state.currentItem = null;', 'state.streamMode = false;', 'state.streamOffset = 0;', 'clearSubtitles();',
+      'state.currentMediaProbe = null;', 'state.currentChapters = [];'
+    ];
+    let last = -1;
+    for (const step of steps) {
+      const at = body.indexOf(step);
+      assert(at !== -1, `resetPlayerToIdle must do: ${step}`);
+      assert(at > last, `${step} must come after the previous step`);
+      last = at;
+    }
   });
 
   runTest('Settings contract: Online AniSkip Fallback toggle wiring, persistence & gating', () => {
-    const htmlSource = fs.readFileSync(path.join(projectRoot, 'src/index.html'), 'utf8');
-    const appSource = fs.readFileSync(path.join(projectRoot, 'src/app.js'), 'utf8');
+    const htmlSource = fs.readFileSync(path.join(projectRoot, 'src/renderer/index.html'), 'utf8');
+    const appSource = fs.readFileSync(path.join(projectRoot, 'src/renderer/app.js'), 'utf8');
 
     assert(htmlSource.includes('id="sw-aniskip-enabled"'), 'Settings UI must include #sw-aniskip-enabled toggle switch');
     assert(/aniSkipEnabled: false,/.test(appSource), 'state must default aniSkipEnabled to false (opt-in online lookup)');
     const resetFn = appSource.slice(appSource.indexOf('async function resetAllSettingsToDefault('), appSource.indexOf('async function resetAllSettingsToDefault(') + 6000);
     assert(/state\.aniSkipEnabled = false;/.test(resetFn) && !/state\.aniSkipEnabled = true;/.test(resetFn), 'Reset All Settings must turn AniSkip off as well');
     assert(appSource.includes("swAniSkipEnabled: $('sw-aniskip-enabled')"), 'DOM map must wire swAniSkipEnabled');
-    assert(appSource.includes('aniSkipEnabled: state.aniSkipEnabled'), 'savePreferences must persist aniSkipEnabled');
-    assert(appSource.includes("typeof d.aniSkipEnabled === 'boolean'"), 'loadPreferences must restore aniSkipEnabled');
+    const PREFS = require(path.join(projectRoot, 'src/renderer/preferences'));
+    assert.strictEqual(PREFS.serializePreferences({ aniSkipEnabled: true }).aniSkipEnabled, true, 'saving persists aniSkipEnabled');
+    const restored = {};
+    PREFS.applyStoredPreferences(restored, { aniSkipEnabled: true });
+    assert.strictEqual(restored.aniSkipEnabled, true, 'loading restores aniSkipEnabled');
+    const fresh = {};
+    PREFS.applyStoredPreferences(fresh, {});
+    assert.strictEqual(fresh.aniSkipEnabled, false, 'missing setting means off');
     assert(appSource.includes('function maybeResolveAniSkipChapters('), 'maybeResolveAniSkipChapters helper must exist');
     assert(appSource.includes('if (!state.aniSkipEnabled'), 'AniSkip lookup must guard on state.aniSkipEnabled');
 
@@ -2969,9 +2811,9 @@ Dialogue: 0,0:00:10.00,0:00:12.50,Default,,0,0,0,,{\\i1}Italic text{\\i0} normal
 
   runTest('Header folder breadcrumb opens actual directory via shell:openFolder IPC with directory-only validation', () => {
     const { IPC_HANDLERS } = require(path.join(projectRoot, 'src/main/ipc'));
-    const { updateFolderCrumb } = require(path.join(projectRoot, 'src/sidebar-library'));
+    const { updateFolderCrumb } = require(path.join(projectRoot, 'src/renderer/sidebar-library'));
     const preloadSource = fs.readFileSync(path.join(projectRoot, 'preload.js'), 'utf8');
-    const appSource = fs.readFileSync(path.join(projectRoot, 'src/app.js'), 'utf8');
+    const appSource = fs.readFileSync(path.join(projectRoot, 'src/renderer/app.js'), 'utf8');
 
     const handlerDef = IPC_HANDLERS['shell:openFolder'];
     assert(handlerDef, 'shell:openFolder IPC handler must be registered');
@@ -3001,104 +2843,70 @@ Dialogue: 0,0:00:10.00,0:00:12.50,Default,,0,0,0,,{\\i1}Italic text{\\i0} normal
     assert.strictEqual(mockBtn.dataset.folderPath, 'C:\\Downloads\\FetchCat');
   });
 
-  runTest('Fallback Subtitles contract: auto-enables preferred language subtitle when preferred audio is missing & word-boundary LANG_PATTERNS', () => {
-    const appSource = fs.readFileSync(path.join(projectRoot, 'src/app.js'), 'utf8');
+  runTest('Fallback Subtitles: preferred audio missing turns on subtitles in that language (word-bounded patterns)', () => {
+    const { matchesLanguage, needsFallbackSubtitles, detectLanguageCodeFromTrack } = require(path.join(projectRoot, 'src/renderer/track-language'));
+    const appSource = fs.readFileSync(path.join(projectRoot, 'src/renderer/app.js'), 'utf8');
+    assert(appSource.includes('TRACK_LANG.needsFallbackSubtitles(effectiveAudioTracks, fallbackPrefLang, state.fallbackSubtitles)'),
+      'applyLanguagePreferencesOnLoad uses the shared decision');
+    assert(appSource.includes('needsFallback: needsFallbackSub'), 'fallback feeds the subtitles-on decision');
 
-    // Verify applyLanguagePreferencesOnLoad checks state.fallbackSubtitles and uses word-bounded LANG_PATTERNS
-    assert(appSource.includes('let needsFallbackSub = false;'), 'applyLanguagePreferencesOnLoad must compute needsFallbackSub');
-    assert(appSource.includes('if (state.fallbackSubtitles && fallbackPrefLang !== \'none\''), 'applyLanguagePreferencesOnLoad must evaluate state.fallbackSubtitles');
-    assert(appSource.includes('const wantSubtitles = baseWantSubtitles || needsFallbackSub;'), 'wantSubtitles must OR baseWantSubtitles with needsFallbackSub');
-    assert(appSource.includes('en: /\\b(en|eng|english)\\b/i'), 'LANG_PATTERNS.en must use word boundaries so "French" does not falsely match English');
+    // Word boundaries
+    assert.strictEqual(matchesLanguage({ name: 'French', lang: 'fre' }, 'en'), false, 'French must not match English');
+    assert.strictEqual(matchesLanguage({ name: 'Default', lang: '' }, 'de'), false, 'Default must not match German');
+    assert.strictEqual(matchesLanguage({ name: 'Japanese (Original)', lang: 'jpn' }, 'in'), false, 'Original must not match Indonesian');
+    assert.strictEqual(detectLanguageCodeFromTrack({ name: 'Audio Description' }), null, 'Description must not read as German');
 
-    const LANG_PATTERNS = {
-      en: /\b(en|eng|english)\b/i,
-      ja: /\b(ja|jpn|japanese)\b/i,
-      de: /\b(de|deu|ger|german|deutsch)\b/i,
-      fr: /\b(fr|fre|fra|french|français)\b/i,
-      in: /\b(in|id|ind|indonesian)\b/i
-    };
-    const matchesLanguage = (track, langCode) => {
-      if (!track || !langCode || langCode === 'none') return false;
-      const pattern = LANG_PATTERNS[langCode];
-      const lang = (track.lang || track.language || '').toLowerCase();
-      const name = (track.name || track.label || track.title || '').toLowerCase();
-      return pattern ? (pattern.test(lang) || pattern.test(name)) : false;
-    };
-    const detectLang = (track) => {
-      const str = `${track.lang || ''} ${track.name || ''}`;
-      for (const [code, pat] of Object.entries(LANG_PATTERNS)) {
-        if (pat.test(str)) return code;
-      }
-      return null;
-    };
+    const jpnOnly = [{ name: 'Japanese (Original)', lang: 'jpn' }];
+    assert.strictEqual(needsFallbackSubtitles(jpnOnly, 'en', true), true, 'JPN-only anime with English preferred');
+    assert.strictEqual(needsFallbackSubtitles([...jpnOnly, { name: 'English (Dub)', lang: 'eng' }], 'en', true), false, 'English dub present');
+    assert.strictEqual(needsFallbackSubtitles(jpnOnly, 'en', false), false, 'setting off');
+    assert.strictEqual(needsFallbackSubtitles(jpnOnly, 'none', true), false, 'no preference');
+    assert.strictEqual(needsFallbackSubtitles([{ name: 'Audio Track 1', lang: '' }], 'en', true), false, 'untagged single-track movie never triggers it');
+    assert.strictEqual(needsFallbackSubtitles([{ name: 'Audio Track 1' }, { name: 'Audio Track 2' }], 'en', true), true, 'two tracks, none English');
+  });
 
-    // Word boundary sanity checks
-    assert.strictEqual(matchesLanguage({ name: 'French', lang: 'fre' }, 'en'), false, 'French must not falsely match English');
-    assert.strictEqual(matchesLanguage({ name: 'Default', lang: '' }, 'de'), false, 'Default must not falsely match German');
-    assert.strictEqual(matchesLanguage({ name: 'Japanese (Original)', lang: 'jpn' }, 'in'), false, 'Original must not falsely match Indonesian');
+  runTest('Audio track labels: anime/dub context, language codes and untagged tracks', () => {
+    const { resolveAudioTrackLabel, isLikelyAnime, isDubTitle, guessAnimeTrackLanguage, formatLabelWithTag } = require(path.join(projectRoot, 'src/renderer/track-language'));
+    const anime = { isAnime: true, isDub: false };
+    const movie = { isAnime: false, isDub: false };
+    assert.strictEqual(resolveAudioTrackLabel('', 'jpn', 0, 2, anime), 'Japanese (Original)');
+    assert.strictEqual(resolveAudioTrackLabel('', 'eng', 1, 2, anime), 'English (Dub)');
+    assert.strictEqual(resolveAudioTrackLabel('', 'eng', 0, 1, movie), 'English');
+    assert.strictEqual(resolveAudioTrackLabel('SoundHandler', '', 0, 2, anime), 'Japanese (Original)', 'untagged first anime track');
+    assert.strictEqual(resolveAudioTrackLabel('SoundHandler', '', 1, 2, anime), 'English (Dub)');
+    assert.strictEqual(resolveAudioTrackLabel('', '', 0, 2, { isAnime: true, isDub: true }), 'English (Dub)', 'dub releases put English first');
+    assert.strictEqual(resolveAudioTrackLabel('Track 1', 'ben', 0, 1, movie), 'Audio Track 1 [BEN]', 'Bengali is not English');
+    assert.strictEqual(resolveAudioTrackLabel('Director Commentary', '', 1, 2, movie), 'Director Commentary');
+    assert.strictEqual(isLikelyAnime('Frieren - S01E05'), true);
+    assert.strictEqual(isLikelyAnime('Holiday Video'), false);
+    assert.strictEqual(isLikelyAnime('Holiday Video', { hasChapters: true }), true);
+    assert.strictEqual(isDubTitle('Show [Dub] - 03'), true);
+    assert.strictEqual(guessAnimeTrackLanguage(0, anime), 'jpn');
+    assert.strictEqual(guessAnimeTrackLanguage(0, { isAnime: true, isDub: true }), 'eng');
+    assert.strictEqual(guessAnimeTrackLanguage(0, movie), '');
+    assert.strictEqual(formatLabelWithTag('French', 'fra'), 'French [FRA]');
+    assert.strictEqual(formatLabelWithTag('French [FRA]', 'fra'), 'French [FRA]', 'no double tag');
+  });
 
-    const shouldEnableFallback = ({ fallbackSubtitles, preferredAudioLang, autoPlaySubtitles, userExplicitSubState, audioTracks }) => {
-      let needsFallbackSub = false;
-      if (fallbackSubtitles && preferredAudioLang !== 'none' && audioTracks.length > 0) {
-        const hasPreferred = audioTracks.some((t) => matchesLanguage(t, preferredAudioLang));
-        if (!hasPreferred) {
-          const hasKnownLang = audioTracks.length > 1 || audioTracks.some((t) => Boolean(detectLang(t)));
-          if (hasKnownLang) needsFallbackSub = true;
-        }
-      }
-      const baseWant = (userExplicitSubState !== null) ? Boolean(userExplicitSubState) : Boolean(autoPlaySubtitles);
-      return { wantSubtitles: baseWant || needsFallbackSub, needsFallbackSub };
-    };
-
-    // 1. Romelia War Chronicle Ep 01 scenario: preferredAudioLang=en, autoPlaySubtitles=false, fallbackSubtitles=true, single JPN audio
-    const jpnOnly = shouldEnableFallback({
-      fallbackSubtitles: true,
-      preferredAudioLang: 'en',
-      autoPlaySubtitles: false,
-      userExplicitSubState: null,
-      audioTracks: [{ name: 'Japanese (Original)', lang: 'jpn' }]
-    });
-    assert.strictEqual(jpnOnly.needsFallbackSub, true, 'Missing English audio on JPN-only anime must trigger fallback');
-    assert.strictEqual(jpnOnly.wantSubtitles, true, 'Fallback must turn subtitles ON even when autoPlaySubtitles is false');
-
-    // 2. English dub available: fallback must NOT trigger
-    const engPresent = shouldEnableFallback({
-      fallbackSubtitles: true,
-      preferredAudioLang: 'en',
-      autoPlaySubtitles: false,
-      userExplicitSubState: null,
-      audioTracks: [{ name: 'Japanese (Original)', lang: 'jpn' }, { name: 'English (Dub)', lang: 'eng' }]
-    });
-    assert.strictEqual(engPresent.needsFallbackSub, false);
-    assert.strictEqual(engPresent.wantSubtitles, false, 'When preferred English audio exists and autoplay is false, subtitles remain OFF');
-
-    // 3. Fallback disabled in Settings: must remain OFF
-    const fallbackDisabled = shouldEnableFallback({
-      fallbackSubtitles: false,
-      preferredAudioLang: 'en',
-      autoPlaySubtitles: false,
-      userExplicitSubState: null,
-      audioTracks: [{ name: 'Japanese (Original)', lang: 'jpn' }]
-    });
-    assert.strictEqual(fallbackDisabled.wantSubtitles, false, 'When fallbackSubtitles is OFF, subtitles stay OFF');
-
-    // 4. Single untagged movie track: must NOT false-trigger fallback
-    const untaggedMovie = shouldEnableFallback({
-      fallbackSubtitles: true,
-      preferredAudioLang: 'en',
-      autoPlaySubtitles: false,
-      userExplicitSubState: null,
-      audioTracks: [{ name: 'Audio Track 1', lang: '' }]
-    });
-    assert.strictEqual(untaggedMovie.needsFallbackSub, false, 'Untagged single-track movie must not false-trigger fallback subtitles');
-    assert.strictEqual(untaggedMovie.wantSubtitles, false);
+  runTest('Inserts/Forced subtitles follow the active audio language, never Japanese', () => {
+    const { resolveForcedSubtitleLanguage, pickForcedSubtitleTrack } = require(path.join(projectRoot, 'src/renderer/track-language'));
+    assert.strictEqual(resolveForcedSubtitleLanguage({ name: 'German', lang: 'deu' }, 'en'), 'de');
+    assert.strictEqual(resolveForcedSubtitleLanguage({ name: 'English (Dub)', lang: '' }, 'de'), 'en');
+    assert.strictEqual(resolveForcedSubtitleLanguage({ name: 'Japanese (Original)', lang: 'jpn' }, 'de'), 'de', 'Japanese audio uses the subtitle preference');
+    assert.strictEqual(resolveForcedSubtitleLanguage({ name: 'Burger Cooking Show' }, 'en'), 'en', '"ger" inside a word is not German');
+    assert.strictEqual(resolveForcedSubtitleLanguage(null, ''), 'en');
+    const forced = [{ name: 'English (Inserts)', lang: 'eng' }, { name: 'German (Inserts)', lang: 'ger' }];
+    assert.strictEqual(pickForcedSubtitleTrack(forced, 'de'), forced[1]);
+    assert.strictEqual(pickForcedSubtitleTrack(forced, 'fr'), forced[0], 'English as fallback');
+    assert.strictEqual(pickForcedSubtitleTrack([forced[1]], 'fr'), forced[1], 'else the first');
+    assert.strictEqual(pickForcedSubtitleTrack([], 'de'), null);
   });
 
   runTest('MP4 mov_text Forced/Inserts classification, clean FetchCat naming & dropdown isolation', () => {
     const { classifySubtitleStream } = require(path.join(projectRoot, 'src/main/media-resolver'));
-    const { filterDialogueSubtitleTracks } = require(path.join(projectRoot, 'src/renderer-helpers'));
+    const { filterDialogueSubtitleTracks } = require(path.join(projectRoot, 'src/renderer/renderer-helpers'));
     const mediaResolverSource = fs.readFileSync(path.join(projectRoot, 'src/main/media-resolver.js'), 'utf8');
-    const appSource = fs.readFileSync(path.join(projectRoot, 'src/app.js'), 'utf8');
+    const appSource = fs.readFileSync(path.join(projectRoot, 'src/renderer/app.js'), 'utf8');
 
     // 1. ffprobe must explicitly request stream_disposition
     assert(mediaResolverSource.includes(':stream_disposition'), 'probeMediaFile must pass :stream_disposition to ffprobe -show_entries');
@@ -3142,8 +2950,8 @@ Dialogue: 0,0:00:10.00,0:00:12.50,Default,,0,0,0,,{\\i1}Italic text{\\i0} normal
   });
 
   runTest('Queue drawer binds onRemoveQueueItem, onPlayQueueItem, and onToggleWatched callbacks cleanly', () => {
-    const appSource = fs.readFileSync(path.join(projectRoot, 'src/app.js'), 'utf8');
-    const drawerQueue = require(path.join(projectRoot, 'src/drawer-queue'));
+    const appSource = fs.readFileSync(path.join(projectRoot, 'src/renderer/app.js'), 'utf8');
+    const drawerQueue = require(path.join(projectRoot, 'src/renderer/drawer-queue'));
 
     // Verify app.js passes canonical callback names to DRAWER_QUEUE.renderRightDrawer
     const renderBlockStart = appSource.indexOf('DRAWER_QUEUE.renderRightDrawer({');
@@ -3294,7 +3102,7 @@ Dialogue: 0,0:00:10.00,0:00:12.50,Default,,0,0,0,,{\\i1}Italic text{\\i0} normal
   runTest('Control API registers every command the player handles (incl. restoreSession) and clamps speed to 2.0', () => {
     const { createDefaultCommandRegistry } = require(path.join(projectRoot, 'src/main/server'));
     const reg = createDefaultCommandRegistry();
-    const appSource = fs.readFileSync(path.join(projectRoot, 'src/app.js'), 'utf8');
+    const appSource = fs.readFileSync(path.join(projectRoot, 'src/renderer/app.js'), 'utf8');
     const start = appSource.indexOf('function handleAiCommand(');
     const body = appSource.slice(start, appSource.indexOf('\n  }\n', start) > 0 ? appSource.indexOf('\n  function ', start + 30) : start + 20000);
     const handled = [...body.matchAll(/case '([a-zA-Z]+)'/g)].map((m) => m[1]);
@@ -3308,13 +3116,13 @@ Dialogue: 0,0:00:10.00,0:00:12.50,Default,,0,0,0,,{\\i1}Italic text{\\i0} normal
   });
 
   runTest('Renderer A/B loop command reads the point from "value"', () => {
-    const appSource = fs.readFileSync(path.join(projectRoot, 'src/app.js'), 'utf8');
+    const appSource = fs.readFileSync(path.join(projectRoot, 'src/renderer/app.js'), 'utf8');
     assert(!appSource.includes("cmd.action === 'a'"), 'abLoop must not compare cmd.action (always "abLoop")');
     assert(appSource.includes("String(cmd.value).toLowerCase() === 'a'"));
   });
 
   runTest('Renderer modules share one escapeHtml / formatTime implementation from renderer-helpers', () => {
-    const helpers = require(path.join(projectRoot, 'src/renderer-helpers'));
+    const helpers = require(path.join(projectRoot, 'src/renderer/renderer-helpers'));
     assert.strictEqual(helpers.escapeHtml('<a href="x">\'&'), '&lt;a href=&quot;x&quot;&gt;&#039;&amp;');
     assert.strictEqual(helpers.escapeHtml(null), '');
     assert.strictEqual(helpers.formatTime(85), '01:25');
@@ -3324,7 +3132,7 @@ Dialogue: 0,0:00:10.00,0:00:12.50,Default,,0,0,0,,{\\i1}Italic text{\\i0} normal
     assert.strictEqual(helpers.formatTimeCompact(3600), '1:00:00');
     assert.strictEqual(helpers.formatTimeCompact(NaN), '0:00');
     for (const file of ['app.js', 'chapter-engine.js', 'drawer-queue.js', 'sidebar-details.js', 'sidebar-library.js']) {
-      const src = fs.readFileSync(path.join(projectRoot, 'src', file), 'utf8');
+      const src = fs.readFileSync(path.join(projectRoot, 'src', 'renderer', file), 'utf8');
       assert(!src.includes(".replace(/&/g, '&amp;')"), `${file} must not carry its own escapeHtml copy`);
       assert(!/function formatTime\([^)]*\) \{\r?\n\s+if \(!Number\.isFinite/.test(src), `${file} must not carry its own formatTime copy`);
     }
@@ -3357,12 +3165,886 @@ Dialogue: 0,0:00:10.00,0:00:12.50,Default,,0,0,0,,{\\i1}Italic text{\\i0} normal
   });
 
   runTest('Renderer CSP only allows the app\'s own scripts', () => {
-    const html = fs.readFileSync(path.join(projectRoot, 'src/index.html'), 'utf8');
+    const html = fs.readFileSync(path.join(projectRoot, 'src/renderer/index.html'), 'utf8');
     const csp = (html.match(/Content-Security-Policy" content="([^"]+)"/) || [])[1] || '';
     const scriptSrc = (csp.match(/script-src ([^;]+)/) || [])[1] || '';
     assert(scriptSrc, 'CSP must define script-src');
     assert(!/unsafe-inline|http:|https:/.test(scriptSrc), 'script-src must not allow inline or remote scripts');
     assert(/object-src 'none'/.test(csp));
+  });
+
+  // ==================== 2026-12-13 audit fixes ====================
+  console.log('\n--- 2026-12-13 Audit Fix Regressions ---');
+
+  runTest('Episode URL +1 changes the matched episode, never the host or a resolution', () => {
+    // The host contains the same text as the episode match ("-1"); only the path must change.
+    assert.strictEqual(incrementEpisodeUrl('https://cdn-1.example.com/show-1', 1), 'https://cdn-1.example.com/show-2');
+    assert.strictEqual(incrementEpisodeUrl('https://cdn-e1.host.com/show-05', 1), 'https://cdn-e1.host.com/show-06');
+    assert.strictEqual(replaceEpisodeInUrl('https://cdn-1.example.com/show-1', 7), 'https://cdn-1.example.com/show-7');
+    // A trailing resolution is not an episode number.
+    assert.strictEqual(incrementEpisodeUrl('https://example.com/a/video_1080.mp4', 1), null);
+    // No episode before 1, and never the unchanged URL.
+    assert.strictEqual(incrementEpisodeUrl('https://example.com/watch/show-episode-1', -1), null);
+    assert.strictEqual(incrementEpisodeUrl('https://example.com/watch/show-episode-2', -1), 'https://example.com/watch/show-episode-1');
+  });
+
+  runTest('Language regexes match short codes only as whole words ("French" is not English)', () => {
+    const appSource = fs.readFileSync(path.join(projectRoot, 'src/renderer/app.js'), 'utf8');
+    const resolverSource = fs.readFileSync(path.join(projectRoot, 'src/main/stream-resolver.js'), 'utf8');
+    for (const [name, src] of [['app.js', appSource], ['stream-resolver.js', resolverSource]]) {
+      for (const bare of ['/english|en/i', '/japanese|ja/i', '/hun|hu/i', '/english|en-us|eng/i', '/japanese|ja-jp|jpn/i']) {
+        assert(!src.includes(bare), `${name} must not use the unbounded pattern ${bare}`);
+      }
+    }
+    assert(!resolverSource.includes("/en/i.test(a.lang"), 'hasEnglishTrack must anchor the language code');
+    const isEnglish = /english|\ben\b/i;
+    assert.strictEqual(isEnglish.test('French'), false);
+    assert.strictEqual(isEnglish.test('Commentary'), false);
+    assert.strictEqual(isEnglish.test('Audio (en)'), true);
+    assert.strictEqual(/japanese|\bja\b/i.test('Ninja'), false);
+  });
+
+  runTest('Stream probe panel escapes server-supplied format, size and duration', () => {
+    const appSource = fs.readFileSync(path.join(projectRoot, 'src/renderer/app.js'), 'utf8');
+    for (const field of ['format', 'sizeFormatted', 'durationFormatted']) {
+      assert(!appSource.includes('${probe.' + field + '}'), `probe.${field} must go through escapeHtml`);
+    }
+  });
+
+  runTest('isPrivateOrLoopbackHost blocks IPv4-mapped/compatible, NAT64, 6to4 and trailing-dot forms', () => {
+    const blocked = [
+      '[::ffff:7f00:1]', '[::ffff:c0a8:101]', '[::ffff:127.0.0.1]', '[::7f00:1]',
+      '[64:ff9b::7f00:1]', '[64:ff9b:1::1]', '[2002:c0a8:101::1]', '[fec0::1]', '[ff02::1]',
+      '[fd12::1]', '[fe80::1]', 'localhost.', 'LOCALHOST', '255.255.255.255', '224.0.0.1'
+    ];
+    for (const h of blocked) {
+      assert.strictEqual(isPrivateOrLoopbackHost(h), true, `${h} must be blocked`);
+      // Also as Chromium/WHATWG URL serializes it
+      assert.strictEqual(isPrivateOrLoopbackHost(new URL(`http://${h}/`).hostname), true, `${h} (URL form) must be blocked`);
+    }
+    for (const h of ['8.8.8.8', '[2606:4700::1111]', '[::ffff:8.8.8.8]', 'example.com', 'video.example.org']) {
+      assert.strictEqual(isPrivateOrLoopbackHost(h), false, `${h} must stay allowed`);
+    }
+  });
+
+  await runAsyncTest('hostResolvesToPrivate catches DNS names that point into the LAN', async () => {
+    const { hostResolvesToPrivate } = require(path.join(projectRoot, 'src/main/sniffers/base-sniffer.js'));
+    const table = {
+      '192.168.1.1.nip.io': ['192.168.1.1'],
+      'cdn.example.com': ['93.184.216.34'],
+      'mixed.example': ['1.1.1.1', '10.0.0.5'],
+      'v6.example': ['::ffff:7f00:1']
+    };
+    const resolver = async (host) => (host in table ? table[host] : null);
+    assert.strictEqual(await hostResolvesToPrivate('192.168.1.1.nip.io', resolver), true);
+    assert.strictEqual(await hostResolvesToPrivate('mixed.example', resolver), true, 'any private address blocks');
+    assert.strictEqual(await hostResolvesToPrivate('v6.example', resolver), true);
+    assert.strictEqual(await hostResolvesToPrivate('cdn.example.com', resolver), false);
+    assert.strictEqual(await hostResolvesToPrivate('unknown.example', resolver, { failClosed: true }), true, 'unresolvable request host fails closed');
+    assert.strictEqual(await hostResolvesToPrivate('unknown.example', resolver, { failClosed: false }), false);
+    let called = false;
+    await hostResolvesToPrivate('8.8.8.8', async () => { called = true; return []; });
+    assert.strictEqual(called, false, 'IP literals must not hit DNS');
+  });
+
+  await runAsyncTest('Embedded subtitle extraction keeps multi-byte characters split across chunks', async () => {
+    const { PassThrough } = require('stream');
+    const EventEmitter = require('events');
+    const tmpFile = path.join(require('os').tmpdir(), `copycat-utf8-test-${process.pid}.mkv`);
+    fs.writeFileSync(tmpFile, 'x');
+    const originalSpawn = cp.spawn;
+    const modPath = require.resolve(path.join(projectRoot, 'src/main/media-resolver.js'));
+    const cached = require.cache[modPath];
+    try {
+      cp.spawn = () => {
+        const proc = new EventEmitter();
+        proc.stdout = new PassThrough();
+        proc.stderr = new PassThrough();
+        proc.kill = () => {};
+        const bytes = Buffer.from('WEBVTT\n\n00:00.000 --> 00:01.000\nGrüße 日本\n', 'utf8');
+        const split = bytes.indexOf(Buffer.from('日', 'utf8')) + 1; // cut inside the 3-byte character
+        setImmediate(() => {
+          proc.stdout.write(bytes.subarray(0, split));
+          proc.stdout.write(bytes.subarray(split));
+          proc.stdout.end();
+          setImmediate(() => proc.emit('close', 0));
+        });
+        return proc;
+      };
+      delete require.cache[modPath];
+      const fresh = require(modPath);
+      if (!fresh.hasFfmpeg || !fresh.hasFfmpeg()) {
+        // No ffmpeg on this machine: the function bails out before spawning; check the decoding setup instead.
+        const src = fs.readFileSync(modPath, 'utf8');
+        const block = src.slice(src.indexOf('function extractEmbeddedSubtitleVtt'));
+        assert(block.includes("setEncoding('utf8')"), 'subtitle extraction must decode stdout as one UTF-8 stream');
+        return;
+      }
+      const res = await fresh.extractEmbeddedSubtitleVtt(tmpFile, 0, 5000);
+      assert.strictEqual(res.ok, true);
+      assert(res.content.includes('Grüße 日本'), `content must be intact, got ${JSON.stringify(res.content)}`);
+      assert(!res.content.includes('\uFFFD'), 'no replacement characters');
+    } finally {
+      cp.spawn = originalSpawn;
+      if (cached) require.cache[modPath] = cached; else delete require.cache[modPath];
+      try { fs.unlinkSync(tmpFile); } catch {}
+    }
+  });
+
+  runTest('Child-process and HTTP readers decode text as UTF-8 streams', () => {
+    const read = (f) => fs.readFileSync(path.join(projectRoot, f), 'utf8');
+    const media = read('src/main/media-resolver.js');
+    const probeBlock = media.slice(media.indexOf("'-show_chapters'"), media.indexOf("'-show_chapters'") + 600);
+    assert(probeBlock.includes("proc.stdout.setEncoding('utf8')"), 'ffprobe JSON must be decoded as one UTF-8 stream');
+    assert(read('src/main/anime-skip-resolver.js').includes("res.setEncoding('utf8')"), 'AniList responses must be decoded as UTF-8');
+    assert(read('src/main/anime-skip-resolver.js').includes("res.on('aborted'"), 'an aborted AniList response must reject');
+    assert(read('src/main/server.js').includes("req.setEncoding('utf8')"), '/api/control bodies must be decoded as UTF-8');
+  });
+
+  runTest('Renderer discards probe and subtitle results that belong to a previous load', () => {
+    const appSource = fs.readFileSync(path.join(projectRoot, 'src/renderer/app.js'), 'utf8');
+    const streamFn = appSource.slice(appSource.indexOf('async function startFfmpegStreamPlayback'), appSource.indexOf('function reloadStreamAt'));
+    const afterProbe = streamFn.slice(streamFn.indexOf('await api.probeMedia'));
+    assert(/startLoadGen !== loadGeneration/.test(afterProbe.slice(0, 600)), 'stream start must re-check the load generation after probing');
+    assert(afterProbe.indexOf('loadGeneration') < afterProbe.indexOf('state.streamMode = true'), 'the check must come before any state is written');
+    const subFn = appSource.slice(appSource.indexOf('async function selectEmbeddedSubtitleTrack'), appSource.indexOf('// ==================== PREFERRED LANGUAGE'));
+    const afterExtract = subFn.slice(subFn.indexOf('await api.extractEmbeddedSubtitle'));
+    assert(afterExtract.indexOf('if (isStale()) return;') !== -1 && afterExtract.indexOf('if (isStale()) return;') < afterExtract.indexOf('state.activeEmbeddedSubTrackIndex'),
+      'subtitle extraction must drop stale results before touching state');
+    const loadFn = appSource.slice(appSource.indexOf('async function loadMediaItem'), appSource.indexOf('async function loadMediaItem') + 1500);
+    assert(loadFn.includes('const thisLoadGen = ++loadGeneration;'), 'loadMediaItem must start a new load generation');
+  });
+
+  // ==================== 2026-12-13 batch 1: processes, fetch limits, non-blocking scans ====================
+  console.log('\n--- 2026-12-13 Process / Network / Scan Regressions ---');
+  const processUtils = require(path.join(projectRoot, 'src/main/process-utils.js'));
+
+  await runAsyncTest('terminateProcessTree falls back to taskkill when the process ignores the kill (Windows)', async () => {
+    const EventEmitter = require('events');
+    // proc.kill() sets `killed = true` without the process exiting: the old check treated that as "exited".
+    const stubborn = Object.assign(new EventEmitter(), { pid: process.pid, exitCode: null, signalCode: null, killed: false });
+    stubborn.kill = () => { stubborn.killed = true; return true; };
+    const calls = [];
+    const spawnFn = (cmd, args) => { calls.push([cmd, ...args]); return new EventEmitter(); };
+    processUtils.terminateProcessTree(stubborn, { spawnFn, delayMs: 10 });
+    await new Promise((r) => setTimeout(r, 60));
+    if (process.platform === 'win32') {
+      assert.strictEqual(calls.length, 1, 'taskkill must run for a process that is still alive');
+      assert.deepStrictEqual(calls[0].slice(0, 2), ['taskkill', '/pid']);
+      assert(calls[0].includes('/T') && calls[0].includes('/F'));
+    }
+
+    // A process that exits promptly must not get a taskkill.
+    const polite = Object.assign(new EventEmitter(), { pid: process.pid + 1, exitCode: null, signalCode: null });
+    polite.kill = () => { setImmediate(() => { polite.exitCode = 1; polite.emit('exit', 1); }); return true; };
+    const calls2 = [];
+    processUtils.terminateProcessTree(polite, { spawnFn: (...a) => { calls2.push(a); return new EventEmitter(); }, delayMs: 20 });
+    await new Promise((r) => setTimeout(r, 60));
+    assert.strictEqual(calls2.length, 0, 'no taskkill after a clean exit');
+    assert.doesNotThrow(() => processUtils.terminateProcessTree(null));
+    assert.doesNotThrow(() => processUtils.terminateProcessTree({}));
+  });
+
+  runTest('drainStderr keeps reading stderr and only keeps a bounded tail', () => {
+    const { PassThrough } = require('stream');
+    const proc = { stderr: new PassThrough() };
+    const getTail = processUtils.drainStderr(proc, 100);
+    for (let i = 0; i < 50; i++) proc.stderr.write(`error line ${i}\n`);
+    const tail = getTail();
+    assert(tail.length <= 100, 'tail must be bounded');
+    assert(tail.endsWith('error line 49'), 'tail must hold the most recent output');
+    assert.strictEqual(processUtils.drainStderr({}, 10)(), '', 'no stderr is fine');
+  });
+
+  runTest('Every FFmpeg/FFprobe spawn drains stderr and is tracked for quit-time cleanup', () => {
+    const read = (f) => fs.readFileSync(path.join(projectRoot, f), 'utf8');
+    for (const f of ['src/main/media-resolver.js', 'src/main/stream-manager.js']) {
+      const src = read(f);
+      const spawns = src.match(/spawn\((FFPROBE_PATH|FFMPEG_PATH|ffmpegPath)/g) || [];
+      const tracked = src.match(/trackProcess\(spawn\(/g) || [];
+      assert(spawns.length > 0, `${f} should spawn media tools`);
+      assert.strictEqual(tracked.length, spawns.length, `${f}: every media-tool spawn must be tracked`);
+      assert.strictEqual((src.match(/drainStderr\(proc\)/g) || []).length, spawns.length, `${f}: every media-tool spawn must drain stderr`);
+    }
+    const mainSrc = read('main.js');
+    assert(/before-quit[\s\S]{0,120}killAllTrackedProcesses\(\)/.test(mainSrc), 'quit must kill all tracked workers');
+    const sm = read('src/main/stream-manager.js');
+    assert(/res\.destroy\(\)/.test(sm.slice(sm.indexOf('const cleanup = () => {'), sm.indexOf('req.once(\'close\', cleanup);'))),
+      'stream cleanup must close the HTTP response');
+  });
+
+  runTest('killAllTrackedProcesses stops every tracked worker', () => {
+    const EventEmitter = require('events');
+    const killed = [];
+    const mk = (pid) => Object.assign(new EventEmitter(), { pid, exitCode: null, signalCode: null, kill() { killed.push(pid); } });
+    const before = processUtils.getTrackedProcessCount();
+    const a = processUtils.trackProcess(mk(990001));
+    processUtils.trackProcess(mk(990002));
+    const done = processUtils.trackProcess(mk(990003));
+    done.emit('close', 0); // finished workers leave the registry
+    assert.strictEqual(processUtils.getTrackedProcessCount(), before + 2);
+    processUtils.killAllTrackedProcesses();
+    assert(killed.includes(990001) && killed.includes(990002), 'tracked workers must be killed');
+    assert(!killed.includes(990003), 'finished workers are not killed again');
+    assert.strictEqual(processUtils.getTrackedProcessCount(), 0);
+    assert(a);
+  });
+
+  await runAsyncTest('Manifest fetches stop at the size cap and the overall deadline', async () => {
+    const http = require('http');
+    const server = http.createServer((req, res) => {
+      if (req.url === '/huge-declared.m3u8') {
+        res.writeHead(200, { 'Content-Length': String(50 * 1024 * 1024) });
+        res.write('#EXTM3U\n');
+      } else if (req.url === '/endless.m3u8') {
+        res.writeHead(200);
+        const iv = setInterval(() => res.write(Buffer.alloc(64 * 1024, 65)), 1);
+        res.on('close', () => clearInterval(iv));
+      } else if (req.url === '/drip.m3u8') {
+        res.writeHead(200);
+        const iv = setInterval(() => res.write('#'), 20); // never idle long enough for the socket timeout
+        res.on('close', () => clearInterval(iv));
+      } else {
+        res.writeHead(200);
+        res.end('#EXTM3U\n#EXT-X-VERSION:3\n');
+      }
+    });
+    await new Promise((r) => server.listen(0, '127.0.0.1', r));
+    const base = `http://127.0.0.1:${server.address().port}`;
+    try {
+      const resolver = new StreamResolver();
+      const ok = await resolver._fetchBuffer(`${base}/ok.m3u8`);
+      assert(ok.toString().startsWith('#EXTM3U'));
+      await assert.rejects(resolver._fetchBuffer(`${base}/huge-declared.m3u8`), /too large/i);
+      await assert.rejects(resolver._fetchBuffer(`${base}/endless.m3u8`, {}, 4, { maxBytes: 256 * 1024 }), /exceeded/i);
+      const t0 = Date.now();
+      await assert.rejects(resolver._fetchBuffer(`${base}/drip.m3u8`, {}, 4, { deadlineAt: Date.now() + 300 }), /timeout/i);
+      assert(Date.now() - t0 < 2000, 'the deadline must end a slowly dripping response');
+    } finally {
+      server.closeAllConnections?.();
+      await new Promise((r) => server.close(r));
+    }
+  });
+
+  await runAsyncTest('AniList requests settle on a total deadline and on aborted responses', async () => {
+    const http = require('http');
+    const { requestJson } = require(path.join(projectRoot, 'src/main/anime-skip-resolver.js'));
+    const server = http.createServer((req, res) => {
+      if (req.url === '/drip') {
+        res.writeHead(200, { 'Content-Type': 'application/json' });
+        const iv = setInterval(() => res.write(' '), 20);
+        res.on('close', () => clearInterval(iv));
+      } else if (req.url === '/abort') {
+        res.writeHead(200, { 'Content-Type': 'application/json', 'Content-Length': '1000' });
+        res.write('{"partial":');
+        setTimeout(() => req.socket.destroy(), 30);
+      } else {
+        res.writeHead(200, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({ title: 'Frieren – 葬送のフリーレン' }));
+      }
+    });
+    await new Promise((r) => server.listen(0, '127.0.0.1', r));
+    const base = `http://127.0.0.1:${server.address().port}`;
+    const viaHttp = { requestFn: http.request };
+    try {
+      const ok = await requestJson(`${base}/ok`, viaHttp, null, 2000);
+      assert.strictEqual(ok.json.title, 'Frieren – 葬送のフリーレン');
+      const t0 = Date.now();
+      await assert.rejects(requestJson(`${base}/drip`, viaHttp, null, 300), /timed out/i);
+      assert(Date.now() - t0 < 2000);
+      await assert.rejects(requestJson(`${base}/abort`, viaHttp, null, 3000), /abort|socket hang up|ECONNRESET/i);
+    } finally {
+      server.closeAllConnections?.();
+      await new Promise((r) => server.close(r));
+    }
+  });
+
+  await runAsyncTest('Folder scans find subtitles from the listing without synchronous existsSync calls', async () => {
+    const mr = require(path.join(projectRoot, 'src/main/media-resolver.js'));
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'copycat-scan-'));
+    try {
+      fs.writeFileSync(path.join(dir, 'Show - E01.mp4'), Buffer.alloc(32));
+      fs.writeFileSync(path.join(dir, 'Show - E01.SRT'), '1\n00:00:00,000 --> 00:00:01,000\nHi\n');
+      fs.writeFileSync(path.join(dir, 'Show - E02.mp4'), Buffer.alloc(32));
+      fs.writeFileSync(path.join(dir, 'Show - E02.en.vtt'), 'WEBVTT\n');
+      const originalExists = fs.existsSync;
+      let syncCalls = 0;
+      fs.existsSync = (...a) => { syncCalls++; return originalExists(...a); };
+      let scanned;
+      try {
+        scanned = await mr.scanMediaFolderAsync(dir);
+      } finally {
+        fs.existsSync = originalExists;
+      }
+      assert.strictEqual(syncCalls, 0, 'the async scan must not call fs.existsSync');
+      const [e1, e2] = scanned.items;
+      assert.strictEqual(path.basename(e1.autoSubPath), 'Show - E01.SRT', 'exact match is case-insensitive');
+      assert.strictEqual(path.basename(e2.autoSubPath), 'Show - E02.en.vtt', 'language-suffixed subtitle still found');
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  await runAsyncTest('resolveCliMediaFileAsync opens a file with its folder without blocking', async () => {
+    const mr = require(path.join(projectRoot, 'src/main/media-resolver.js'));
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'copycat-cli-'));
+    try {
+      const target = path.join(dir, 'Movie Part 2.mkv');
+      fs.writeFileSync(path.join(dir, 'Movie Part 1.mkv'), Buffer.alloc(32));
+      fs.writeFileSync(target, Buffer.alloc(32));
+      fs.writeFileSync(path.join(dir, 'Movie Part 2.srt'), '1\n');
+      const result = await mr.resolveCliMediaFileAsync(['CopyCat.exe', '--flag', path.join(dir, 'missing.mkv'), `"${target}"`]);
+      assert(result && result.item && result.folder, 'must resolve the first existing media argument');
+      assert.strictEqual(result.item.filePath, path.resolve(target));
+      assert.strictEqual(path.basename(result.item.autoSubPath), 'Movie Part 2.srt');
+      assert.strictEqual(result.folder.items.length, 2);
+      assert.strictEqual(await mr.resolveCliMediaFileAsync(['CopyCat.exe', '--hidden']), null);
+      assert.strictEqual(await mr.resolveCliMediaFileAsync(null), null);
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  await runAsyncTest('Initial media is delivered once, waits for async resolution and is not replayed', async () => {
+    const { WindowManager } = require(path.join(projectRoot, 'src/main/container.js'));
+    const wm = new WindowManager();
+    const sent = [];
+    let loading = true;
+    wm.mainWindow = { isDestroyed: () => false, webContents: { isLoading: () => loading, send: (ch, p) => sent.push([ch, p]) } };
+    const payload = { item: { filePath: 'C:\\Videos\\Show.mkv' }, folder: { items: [] } };
+    let release;
+    wm.setInitialMediaPromise(new Promise((r) => { release = r; }));
+    // The renderer asks while the CLI file is still being resolved: the IPC handler must wait.
+    const { IPC_HANDLERS } = require(path.join(projectRoot, 'src/main/ipc.js'));
+    const asked = IPC_HANDLERS['media:getInitial'].handler({ window: wm });
+    release(payload);
+    assert.deepStrictEqual(await asked, payload, 'media:getInitial waits for the async resolution');
+    // ready-to-show and did-finish-load both fire: nothing is left to send twice.
+    wm._deliverPendingInitialMedia(wm.mainWindow);
+    wm._deliverPendingInitialMedia(wm.mainWindow);
+    assert.strictEqual(sent.length, 0, 'already handed over via media:getInitial');
+    // A second-instance open after the page loaded is sent right away, exactly once.
+    loading = false;
+    const second = { item: { filePath: 'C:\\Videos\\Other.mkv' }, folder: { items: [] } };
+    wm.setInitialMedia(second);
+    wm._deliverPendingInitialMedia(wm.mainWindow); // e.g. a later renderer reload
+    assert.strictEqual(sent.length, 1);
+    assert.deepStrictEqual(sent[0], ['media:initial', second]);
+    assert.strictEqual(wm.getInitialMedia(), null, 'nothing pending that a reload could replay');
+  });
+
+  runTest('Startup adds opened files to the Windows recent list using item.filePath', () => {
+    const mainSrc = fs.readFileSync(path.join(projectRoot, 'main.js'), 'utf8');
+    assert(mainSrc.includes('payload.item && payload.item.filePath'), 'recent documents must read item.filePath');
+    assert(!/initialMedia\.filePath|payload\.filePath &&/.test(mainSrc), 'the old top-level filePath lookup must be gone');
+    assert(mainSrc.includes('resolveCliFileAsync(process.argv)'), 'startup must resolve the CLI file asynchronously');
+  });
+
+  runTest('Audio language inference matches short codes only as whole words', () => {
+    const src = fs.readFileSync(path.join(projectRoot, 'src/main/media-resolver.js'), 'utf8');
+    for (const bare of ['|deu|de/i', '|spa|es/i', '|fra|fr/i', '|ita|it/i', '|rus|ru/i', '|por|pt/i', '|pol|pl/i', '|tur|tr/i', '|chi|zh/i', '|kor|ko/i']) {
+      assert(!src.includes(bare), `unbounded language code pattern ${bare} must not return`);
+    }
+    // "Audio Description" contains "de" and "es" but is not German or Spanish.
+    assert.strictEqual(/german|deutsch|\b(?:ger|deu|de)\b/i.test('Audio Description'), false);
+    assert.strictEqual(/spanish|español|\b(?:spa|es)\b/i.test('Audio Description'), false);
+  });
+
+  // ==================== 2026-12-13 batch 2: thumbnails, queue drag, AniList caching, HLS parsing ====================
+  console.log('\n--- 2026-12-13 Batch 2 Regressions ---');
+
+  // Fake <video>/<img>/<canvas>/timers for the hover-thumbnail controller.
+  function makeHoverThumbHarness({ streamMode = false, item = { filePath: 'C:\\Videos\\a.mkv' } } = {}) {
+    const { createHoverThumbnailController } = require(path.join(projectRoot, 'src/renderer/hover-thumbnail'));
+    const makeTarget = (extra) => {
+      const listeners = {};
+      return Object.assign({
+        listeners,
+        addEventListener(evt, fn) { (listeners[evt] = listeners[evt] || []).push(fn); },
+        fire(evt) { (listeners[evt] || []).forEach((fn) => fn()); }
+      }, extra);
+    };
+    const seeks = [];
+    const video = makeTarget({
+      src: '', readyState: 0, duration: 600, videoWidth: 1920, videoHeight: 1080, _t: 0,
+      removeAttribute(attr) { if (attr === 'src') { this.src = ''; this.fire('emptied'); } }
+    });
+    Object.defineProperty(video, 'currentTime', { get() { return this._t; }, set(v) { this._t = v; seeks.push(v); } });
+    const fetches = [];
+    const image = makeTarget({ naturalWidth: 320, naturalHeight: 180 });
+    Object.defineProperty(image, 'src', { get() { return fetches[fetches.length - 1]; }, set(v) { fetches.push(v); } });
+    const draws = [];
+    const ctx = { fillRect() {}, fillText(label) { draws.push(`text:${label}`); }, drawImage(src) { draws.push(src === video ? 'video' : 'image'); } };
+    const timers = [];
+    const settings = { showHoverThumb: true, streamMode };
+    let current = item;
+    const ctl = createHoverThumbnailController({
+      canvas: { width: 160, height: 90, getContext: () => ctx },
+      getCurrentItem: () => current,
+      getSettings: () => settings,
+      buildStreamThumbUrl: (it, sec) => `thumb:${sec.toFixed(1)}`,
+      createVideo: () => video,
+      createImage: () => image,
+      setTimeoutFn: (fn) => { timers.push(fn); return timers.length; },
+      clearTimeoutFn: (id) => { timers[id - 1] = null; }
+    });
+    const flush = () => { const run = timers.splice(0).filter(Boolean); run.forEach((fn) => fn()); };
+    return { ctl, video, image, seeks, fetches, draws, settings, flush, setItem: (it) => { current = it; } };
+  }
+
+  runTest('Hover thumbnails: one seek at a time, newest position queued, debounced', () => {
+    const h = makeHoverThumbHarness();
+    h.ctl.setVideoSource('file:///C:/Videos/a.mkv');
+    h.video.readyState = 4;
+    h.ctl.requestAt(10); h.ctl.requestAt(20); h.ctl.requestAt(30);
+    h.flush();
+    assert.deepStrictEqual(h.seeks, [30], 'rapid hovers collapse into the last position');
+    h.ctl.requestAt(40); h.flush();
+    h.ctl.requestAt(50); h.flush();
+    assert.deepStrictEqual(h.seeks, [30], 'no second seek while one is running');
+    h.video.fire('seeked');
+    assert.deepStrictEqual(h.seeks, [30, 50], 'the newest pending position runs next');
+    h.video.fire('seeked');
+    assert.strictEqual(h.ctl.getDebugState().thumbSeeking, false);
+    assert(h.draws.filter((d) => d === 'video').length === 2, 'each finished seek draws a frame');
+    h.ctl.requestAt(9999); h.flush();
+    assert.strictEqual(h.seeks[h.seeks.length - 1], 599.95, 'clamped to just before the end');
+  });
+
+  runTest('Hover thumbnails keep working after the file changes mid-seek (freeze regression)', () => {
+    const h = makeHoverThumbHarness();
+    h.ctl.setVideoSource('file:///C:/Videos/a.mkv');
+    h.video.readyState = 4;
+    h.ctl.requestAt(100); h.flush();
+    assert.strictEqual(h.ctl.getDebugState().thumbSeeking, true);
+    // The next file loads before 'seeked' arrives: the browser fires emptied/loadstart, never seeked.
+    h.ctl.setVideoSource(null);
+    h.video.fire('loadstart');
+    h.ctl.setVideoSource('file:///C:/Videos/b.mkv');
+    assert.strictEqual(h.ctl.getDebugState().thumbSeeking, false, 'seek state is reset');
+    h.ctl.requestAt(200); h.flush();
+    assert.deepStrictEqual(h.seeks, [100, 200], 'the next hover still seeks (it used to stay frozen)');
+    for (const evt of ['error', 'abort']) {
+      h.ctl.requestAt(300); h.flush();
+      h.video.fire(evt);
+      assert.strictEqual(h.ctl.getDebugState().thumbSeeking, false, `reset on ${evt}`);
+    }
+  });
+
+  runTest('Hover thumbnails in stream mode: half-second steps, one fetch at a time, errors recover', () => {
+    const h = makeHoverThumbHarness({ streamMode: true });
+    h.ctl.requestAt(12.3); h.flush();
+    assert.deepStrictEqual(h.fetches, ['thumb:12.5']);
+    h.ctl.requestAt(12.4); h.flush();
+    h.ctl.requestAt(30); h.flush();
+    assert.strictEqual(h.fetches.length, 1, 'waits for the running fetch');
+    h.image.fire('load');
+    assert.deepStrictEqual(h.fetches, ['thumb:12.5', 'thumb:30.0']);
+    h.image.fire('error');
+    h.ctl.requestAt(30.1); h.flush();
+    assert.strictEqual(h.fetches.length, 2, 'same half-second is not fetched again');
+    h.ctl.resetStreamPosition();
+    h.ctl.requestAt(30.1); h.flush();
+    assert.strictEqual(h.fetches.length, 3, 'after a reset (new stream) it is');
+    // Audio files and the switched-off setting show a placeholder instead
+    h.setItem({ filePath: 'C:\\Music\\a.flac', isAudio: true });
+    h.ctl.requestAt(5);
+    assert.strictEqual(h.draws[h.draws.length - 1], 'text:AUDIO TRACK');
+    h.setItem({ filePath: 'C:\\Videos\\a.mkv' });
+    h.settings.showHoverThumb = false;
+    h.ctl.requestAt(5);
+    assert.strictEqual(h.draws[h.draws.length - 1], 'text:PREVIEW');
+  });
+
+  runTest('Queue drag removes its capturing keydown listener', () => {
+    const src = fs.readFileSync(path.join(projectRoot, 'src/renderer/drawer-queue.js'), 'utf8');
+    assert(src.includes("window.addEventListener('keydown', onEscapeCancel, true)"));
+    assert(src.includes("window.removeEventListener('keydown', onEscapeCancel, true)"), 'removal must use the same capture flag');
+    assert(!/removeEventListener\('keydown', onEscapeCancel\)/.test(src));
+  });
+
+  await runAsyncTest('AniList lookups retry soon after transient failures but keep definitive answers', async () => {
+    const asr = require(path.join(projectRoot, 'src/main/anime-skip-resolver.js'));
+    const realNow = Date.now;
+    let now = realNow();
+    Date.now = () => now;
+    let calls = 0;
+    let reply = { status: 429, json: null };
+    asr._setRequestImplForTests(async () => { calls++; return reply; });
+    try {
+      // Rate limited: null now, cached briefly, asked again after a minute.
+      assert.strictEqual(await asr.resolveMalId('Frieren'), null);
+      assert.strictEqual(await asr.resolveMalId('Frieren'), null);
+      assert.strictEqual(calls, 1, 'a failure is cached briefly');
+      now += 61 * 1000;
+      reply = { status: 200, json: { data: { Media: { idMal: 52991, title: { english: 'Frieren' } } } } };
+      assert.strictEqual(await asr.resolveMalId('Frieren'), 52991, 'retried after the short failure TTL');
+      assert.strictEqual(calls, 2);
+      now += 24 * 3600 * 1000;
+      assert.strictEqual(await asr.resolveMalId('Frieren'), 52991, 'hits stay cached for the session');
+      assert.strictEqual(calls, 2);
+
+      // A thrown network error counts as transient too.
+      asr._setRequestImplForTests(async () => { calls++; throw new Error('ETIMEDOUT'); });
+      calls = 0;
+      assert.strictEqual(await asr.resolveMalId('Some Show'), null);
+      now += 61 * 1000;
+      await asr.resolveMalId('Some Show');
+      assert.strictEqual(calls, 2, 'timeouts are retried after a minute');
+
+      // "Not found" (HTTP 404 from AniList) is definitive for much longer.
+      asr._setRequestImplForTests(async () => { calls++; return { status: 404, json: { data: { Media: null } } }; });
+      calls = 0;
+      assert.strictEqual(await asr.resolveMalId('No Such Anime'), null);
+      now += 5 * 60 * 1000;
+      assert.strictEqual(await asr.resolveMalId('No Such Anime'), null);
+      assert.strictEqual(calls, 1, 'not-found stays cached for a while');
+      now += 31 * 60 * 1000;
+      await asr.resolveMalId('No Such Anime');
+      assert.strictEqual(calls, 2, 'not-found expires eventually');
+
+      // AniSkip: 5xx is retried soon, "no times submitted" is not.
+      asr._setRequestImplForTests(async () => { calls++; return { status: 503, json: null }; });
+      calls = 0;
+      assert.strictEqual(await asr.fetchAnimeSkipTimes(52991, 3, 1420), null);
+      now += 61 * 1000;
+      await asr.fetchAnimeSkipTimes(52991, 3, 1420);
+      assert.strictEqual(calls, 2, 'AniSkip outage is retried');
+      asr._setRequestImplForTests(async () => { calls++; return { status: 404, json: { found: false, results: [] } }; });
+      calls = 0;
+      await asr.fetchAnimeSkipTimes(52991, 4, 1420);
+      now += 61 * 1000;
+      await asr.fetchAnimeSkipTimes(52991, 4, 1420);
+      assert.strictEqual(calls, 1, 'an episode without submitted times is not re-asked every minute');
+
+      // Caches are bounded: the oldest of 301 titles is evicted and asked again.
+      asr._setRequestImplForTests(async () => { calls++; return { status: 200, json: { data: { Media: { idMal: 1, title: {} } } } }; });
+      calls = 0;
+      for (let k = 0; k <= 300; k++) await asr.resolveMalId(`Title ${k}`);
+      assert.strictEqual(calls, 301);
+      await asr.resolveMalId('Title 300');
+      assert.strictEqual(calls, 301, 'recent entries stay cached');
+      await asr.resolveMalId('Title 0');
+      assert.strictEqual(calls, 302, 'the least recently used entry was evicted');
+    } finally {
+      Date.now = realNow;
+      asr._setRequestImplForTests(null);
+    }
+  });
+
+  runTest('HLS attribute parsing handles quoted commas, apostrophes and AVERAGE-BANDWIDTH', () => {
+    const { parseHlsAttributes } = require(path.join(projectRoot, 'src/main/stream-resolver.js'));
+    const attrs = parseHlsAttributes('#EXT-X-STREAM-INF:AVERAGE-BANDWIDTH=900000,BANDWIDTH=6000000,CODECS="avc1.640028,mp4a.40.2",RESOLUTION=1920x1080');
+    assert.strictEqual(attrs.BANDWIDTH, '6000000', 'BANDWIDTH must not read AVERAGE-BANDWIDTH');
+    assert.strictEqual(attrs['AVERAGE-BANDWIDTH'], '900000');
+    assert.strictEqual(attrs.CODECS, 'avc1.640028,mp4a.40.2');
+    assert.strictEqual(parseHlsAttributes('#EXT-X-MEDIA:TYPE=SUBTITLES,NAME="Director\'s Cut, Signs",URI="s.m3u8"').NAME, "Director's Cut, Signs");
+  });
+
+  runTest('HLS master playlist picks the best variant and keeps URIs with their own entry', () => {
+    const manifest = [
+      '#EXTM3U',
+      '#EXT-X-MEDIA:TYPE=SUBTITLES,GROUP-ID="s",NAME="Director\'s Commentary",LANGUAGE="en",URI="subs/en.m3u8"',
+      '#EXT-X-STREAM-INF:AVERAGE-BANDWIDTH=4000000,BANDWIDTH=6000000,RESOLUTION=1920x1080',
+      '1080p.m3u8',
+      '#EXT-X-STREAM-INF:BANDWIDTH=700000,RESOLUTION=640x360',
+      '#EXT-X-STREAM-INF:BANDWIDTH=1500000,RESOLUTION=1280x720',
+      '720p.m3u8'
+    ].join('\r\n');
+    const parsed = resolver.parseHlsManifest(manifest, 'https://cdn.example.com/show/master.m3u8');
+    assert.strictEqual(parsed.videoUrl, 'https://cdn.example.com/show/1080p.m3u8', 'highest quality first in the list must still win');
+    assert.deepStrictEqual(parsed.videoVariants.map((v) => v.bandwidth), [6000000, 1500000], 'the URI-less 360p entry must not steal 720p.m3u8');
+    assert.strictEqual(parsed.videoVariants[1].url, 'https://cdn.example.com/show/720p.m3u8');
+    assert.strictEqual(parsed.subtitleTracks[0].name, "Director's Commentary", 'names with apostrophes stay whole');
+  });
+
+  // ==================== 2026-12-13 batch 3: security hardening ====================
+  console.log('\n--- 2026-12-13 Batch 3 Security Regressions ---');
+
+  runTest('IPC only answers the app page in the top frame', () => {
+    const ipc = require(path.join(projectRoot, 'src/main/ipc.js'));
+    const appUrl = require('url').pathToFileURL(path.join(projectRoot, 'src', 'renderer', 'index.html')).href;
+    assert.strictEqual(ipc.isTrustedSender({ senderFrame: { url: appUrl, parent: null } }), true);
+    assert.strictEqual(ipc.isTrustedSender({ senderFrame: { url: `${appUrl}#settings`, parent: null } }), true, 'hash is ignored');
+    assert.strictEqual(ipc.isTrustedSender({ senderFrame: { url: 'https://evil.example/', parent: null } }), false);
+    assert.strictEqual(ipc.isTrustedSender({ senderFrame: { url: appUrl, parent: { url: appUrl } } }), false, 'sub-frames are refused');
+    assert.strictEqual(ipc.isTrustedSender({ senderFrame: null }), false, 'a destroyed frame is refused');
+    assert.strictEqual(ipc.isTrustedSender(undefined), false);
+    const src = fs.readFileSync(path.join(projectRoot, 'src/main/ipc.js'), 'utf8');
+    const wrapper = src.slice(src.indexOf('const wrappedHandler = async'), src.indexOf('return await def.handler'));
+    assert(wrapper.indexOf('isTrustedSender(evt)') !== -1 && wrapper.indexOf('isTrustedSender(evt)') < wrapper.indexOf('def.validate'),
+      'every channel checks the sender before anything else');
+  });
+
+  runTest('ffprobe/ffmpeg IPC inputs: local media or http(s) only, never ffmpeg protocols', () => {
+    const { isAllowedMediaToolInput } = require(path.join(projectRoot, 'src/main/ipc.js'));
+    for (const bad of ['concat:a.mp4|b.mp4', 'subfile,,start,0,end,0,,:C:\\Videos\\a.mp4', 'file:C:/Videos/a.mp4', 'data:,x', 'pipe:0',
+      'C:\\Windows\\Media\\chimes.wav', 'C:\\Videos\\notes.txt', '', null]) {
+      assert.strictEqual(isAllowedMediaToolInput(bad), false, `must refuse ${bad}`);
+    }
+    for (const good of ['C:\\Videos\\Show - E01.mkv', 'https://cdn.example.com/master.m3u8', 'http://192.168.1.10/movie.mp4']) {
+      assert.strictEqual(isAllowedMediaToolInput(good), true, `must allow ${good}`);
+    }
+  });
+
+  await runAsyncTest('Embedded subtitle IPC rejects bad track indexes and disallowed files', async () => {
+    const { IPC_HANDLERS } = require(path.join(projectRoot, 'src/main/ipc.js'));
+    const calls = [];
+    const media = { extractEmbeddedSubtitleVtt: async (...a) => { calls.push(a); return { ok: true, content: 'WEBVTT' }; } };
+    const run = (payload) => IPC_HANDLERS['media:extractEmbeddedSubtitle'].handler({ media }, {}, payload);
+    assert.strictEqual((await run({ filePath: 'C:\\Videos\\a.mkv', trackIndex: '0:a' })).ok, false, 'non-integer index');
+    assert.strictEqual((await run({ filePath: 'C:\\Videos\\a.mkv', trackIndex: -1 })).ok, false);
+    assert.strictEqual((await run({ filePath: 'concat:x.mkv', trackIndex: 0 })).ok, false);
+    assert.strictEqual(calls.length, 0, 'nothing reaches ffmpeg');
+    assert.strictEqual((await run({ filePath: 'C:\\Videos\\a.mkv', trackIndex: 2 })).ok, true);
+    assert.deepStrictEqual(calls[0], ['C:\\Videos\\a.mkv', 2]);
+    assert.deepStrictEqual(await IPC_HANDLERS['media:resolveAnimeChapters'].handler({ media: { resolveAnimeChapters: async () => ['x'] } }, {}, { filePath: 'C:\\Windows\\a.mkv', duration: 1400 }), []);
+  });
+
+  await runAsyncTest('Dropped subtitle files are not read from sensitive folders', async () => {
+    const { IPC_HANDLERS } = require(path.join(projectRoot, 'src/main/ipc.js'));
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'copycat-drop-'));
+    try {
+      const secretDir = path.join(dir, '.ssh');
+      fs.mkdirSync(secretDir);
+      const secret = path.join(secretDir, 'id_rsa.srt');
+      fs.writeFileSync(secret, 'PRIVATE KEY');
+      const okSub = path.join(dir, 'movie.srt');
+      fs.writeFileSync(okSub, '1\n00:00:00,000 --> 00:00:01,000\nHi\n');
+      const media = { MEDIA_EXTENSIONS: new Set(['.mp4']), SUB_EXTENSIONS: ['.srt', '.vtt', '.ass', '.ssa'] };
+      assert.strictEqual(await IPC_HANDLERS['fs:resolvePaths'].handler({ media }, {}, [secret]), null, 'must not read a subtitle inside .ssh');
+      const ok = await IPC_HANDLERS['fs:resolvePaths'].handler({ media }, {}, [okSub]);
+      assert(ok && ok.subtitleOnly && ok.subtitleOnly.content.includes('Hi'), 'normal subtitles still load');
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  runTest('Main window refuses to navigate away from the app page', () => {
+    const mainSrc = fs.readFileSync(path.join(projectRoot, 'main.js'), 'utf8');
+    assert(mainSrc.includes("mainWindow.webContents.on('will-navigate', blockForeignNavigation)"));
+    assert(mainSrc.includes("mainWindow.webContents.on('will-redirect', blockForeignNavigation)"));
+    assert(mainSrc.includes("mainWindow.webContents.on('will-attach-webview'"));
+  });
+
+  runTest('Sensitive-path blocklist: drive-root Windows, browser profiles, namespace prefixes; not D:\\Videos\\Windows', () => {
+    const { isSensitivePath } = require(path.join(projectRoot, 'src/main/media-resolver.js'));
+    assert.strictEqual(isSensitivePath('D:\\Windows\\System32\\a.mp4'), true, 'Windows folder at a drive root');
+    assert.strictEqual(isSensitivePath('\\\\?\\C:\\Windows\\Media\\chimes.wav'), true, '\\\\?\\ prefix must not dodge the rules');
+    assert.strictEqual(isSensitivePath('D:\\Videos\\Windows\\clip.mp4'), false, 'a media folder named Windows is fine');
+    for (const p of [
+      'C:\\Users\\example\\AppData\\Local\\Microsoft\\Edge\\User Data\\Default\\x.mp4',
+      'C:\\Users\\example\\AppData\\Local\\BraveSoftware\\Brave-Browser\\User Data\\x.mp4',
+      'C:\\Users\\example\\AppData\\Roaming\\Opera Software\\Opera Stable\\x.mp4',
+      'C:\\Users\\example\\AppData\\Roaming\\Mozilla\\Firefox\\Profiles\\abc\\x.mp4',
+      'C:\\Users\\example\\.kube\\config.mp4',
+      'C:\\Users\\example\\.docker\\config.mp4'
+    ]) {
+      assert.strictEqual(isSensitivePath(p), true, `must block ${p}`);
+    }
+  });
+
+  runTest('Sensitive-path blocklist follows junctions and symlinks to their real location', () => {
+    const { isSensitivePath } = require(path.join(projectRoot, 'src/main/media-resolver.js'));
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'copycat-junction-'));
+    try {
+      const secretDir = path.join(dir, 'home', '.aws');
+      fs.mkdirSync(secretDir, { recursive: true });
+      fs.writeFileSync(path.join(secretDir, 'credentials.mp4'), 'secret');
+      const link = path.join(dir, 'Videos');
+      fs.symlinkSync(secretDir, link, 'junction'); // junction on Windows (no admin needed), symlink elsewhere
+      const viaLink = path.join(link, 'credentials.mp4');
+      assert(fs.existsSync(viaLink));
+      assert(!/\.aws/i.test(viaLink), 'the link path itself looks harmless');
+      assert.strictEqual(isSensitivePath(viaLink), true, 'its real location is inside .aws');
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  await runAsyncTest('Updater accepts only file-name-bound checksums and re-hashes before launch', async () => {
+    const upd = require(path.join(projectRoot, 'src/main/updater.js'));
+    // The real SHA256SUMS.txt format of the project's releases
+    const sums = [
+      'd58847a1373123385d022f77326ee159d847b88d6e9e2ba144d6166e13493bfc *CopyCat-media-player-Setup-1.4.1.exe',
+      '4c8795354a7976c5d14c1458adc6531746ad1c8be57e11c6a16b3d6d214e3349 *CopyCat-media-player-1.4.1-portable.exe'
+    ].join('\r\n');
+    assert.strictEqual(upd.parseCompanionSha256(sums, 'CopyCat-media-player-Setup-1.4.1.exe'), 'd58847a1373123385d022f77326ee159d847b88d6e9e2ba144d6166e13493bfc');
+    assert.strictEqual(upd.parseCompanionSha256(sums, 'CopyCat-media-player-1.4.1-portable.exe'), '4c8795354a7976c5d14c1458adc6531746ad1c8be57e11c6a16b3d6d214e3349');
+    assert.strictEqual(upd.extractExpectedSha256({ body: 'Checksum: ' + 'a'.repeat(64) }, { name: 'Setup.exe' }), null, 'unbound hash in notes refused');
+    assert.strictEqual(upd.parseCompanionSha256('version: 1.4.2\nsha256: ' + 'b'.repeat(64), 'Setup.exe'), null, 'unbound YAML hash refused');
+
+    const tmp = path.join(os.tmpdir(), `copycat-hash-${process.pid}.bin`);
+    fs.writeFileSync(tmp, 'abc');
+    try {
+      assert.strictEqual(await upd.hashFileSha256(tmp), 'ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad');
+    } finally {
+      fs.unlinkSync(tmp);
+    }
+    const src = fs.readFileSync(path.join(projectRoot, 'src/main/updater.js'), 'utf8');
+    const launch = src.slice(src.indexOf('// Launch downloaded installer'), src.indexOf('app.quit();', src.indexOf('// Launch downloaded installer')));
+    assert(launch.indexOf('hashFileSha256(downloadedPath)') !== -1 && launch.indexOf('hashFileSha256(downloadedPath)') < launch.indexOf('spawn(downloadedPath'),
+      'the installer is hashed again right before it runs');
+    assert(src.includes("fs.mkdtempSync(path.join(os.tmpdir(), 'copycat-update-'))"), 'downloads are staged in a private random folder');
+  });
+
+  runTest('HTTP server never logs the media token and drops unused origin hosts', () => {
+    const { redactToken } = require(path.join(projectRoot, 'src/main/server.js'));
+    assert.strictEqual(redactToken('/api/stream?path=C%3A%5Ca.mkv&token=abcdef0123&t=5'), '/api/stream?path=C%3A%5Ca.mkv&token=REDACTED&t=5');
+    assert.strictEqual(redactToken('/api/thumb?token=xyz'), '/api/thumb?token=REDACTED');
+    const src = fs.readFileSync(path.join(projectRoot, 'src/main/server.js'), 'utf8');
+    assert(!/'app',\s*'copycat'/.test(src), 'single-label origin hosts must be gone');
+    assert(!/\$\{req\.url\}/.test(src), 'raw req.url must not be interpolated into log lines');
+  });
+
+  runTest('Log file is rotated when large and Error metadata is readable', () => {
+    const { rotateLogFileIfLarge, formatMeta } = require(path.join(projectRoot, 'src/main/logger.js'));
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'copycat-log-'));
+    try {
+      const logFile = path.join(dir, 'copycat.log');
+      fs.writeFileSync(logFile, 'x'.repeat(2048));
+      assert.strictEqual(rotateLogFileIfLarge(logFile, 4096), false, 'small files stay');
+      assert.strictEqual(rotateLogFileIfLarge(logFile, 1024), true, 'large files rotate');
+      assert(fs.existsSync(`${logFile}.1`) && !fs.existsSync(logFile));
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+    assert(formatMeta(new Error('disk full')).includes('disk full'), 'Error objects must not serialize to {}');
+    assert.strictEqual(formatMeta({ a: 1 }), ' {"a":1}');
+  });
+
+  await runAsyncTest('Sniffer sessions are reused from a pool and its caches stay bounded', async () => {
+    const sniffer = require(path.join(projectRoot, 'src/main/sniffers/base-sniffer.js'));
+    // Pool: a released partition is handed out again, after its handlers and data are cleared.
+    const first = sniffer.acquireSnifferPartition();
+    const cleared = [];
+    const fakeSession = {
+      webRequest: { onBeforeRequest: (l) => cleared.push(['req', l]), onBeforeSendHeaders: (l) => cleared.push(['hdr', l]) },
+      setPermissionRequestHandler: (h) => cleared.push(['perm', h]),
+      clearStorageData: async () => cleared.push(['storage']),
+      clearCache: async () => cleared.push(['cache'])
+    };
+    await sniffer.releaseSnifferSession(fakeSession, first);
+    assert.deepStrictEqual(cleared.map((c) => c[0]), ['req', 'hdr', 'perm', 'storage', 'cache']);
+    assert(cleared.slice(0, 3).every((c) => c[1] === null), 'handlers are removed, releasing their closures');
+    assert.strictEqual(sniffer.acquireSnifferPartition(), first, 'the released partition is reused');
+    assert.notStrictEqual(sniffer.acquireSnifferPartition(), first, 'a busy partition is never shared');
+
+    // Result cache: capped and expired entries dropped.
+    sniffer.sniffCache.clear();
+    for (let k = 0; k < 80; k++) sniffer.rememberSniffResult(`https://site.example/ep-${k}`, { streamUrl: 'x' });
+    assert(sniffer.sniffCache.size <= 50, 'sniff cache is capped');
+    assert(!sniffer.sniffCache.has('https://site.example/ep-0') && sniffer.sniffCache.has('https://site.example/ep-79'));
+
+    // CDN header registry: capped, oldest host forgotten (falls back to its own origin).
+    sniffer.registerStreamHostHeaders('https://old-cdn.example/seg.ts', { Referer: 'https://player.example/', Origin: 'https://player.example' });
+    assert.strictEqual(sniffer.getRequiredHeadersForUrl('https://old-cdn.example/seg.ts').Referer, 'https://player.example/');
+    for (let k = 0; k < 520; k++) sniffer.registerStreamHostHeaders(`https://cdn${k}.example/x.ts`, {});
+    assert.strictEqual(sniffer.getRequiredHeadersForUrl('https://old-cdn.example/seg.ts').Referer, 'https://old-cdn.example', 'evicted after the cap');
+  });
+
+  // ==================== 2026-12-13 batch 4: renderer modules ====================
+  console.log('\n--- 2026-12-13 Batch 4 Renderer Module Regressions ---');
+
+  runTest('Preferences round-trip: what is saved is restored, invalid values fall back safely', () => {
+    const PREFS = require(path.join(projectRoot, 'src/renderer/preferences'));
+    const helpers = require(path.join(projectRoot, 'src/renderer/renderer-helpers'));
+    const state = {
+      volume: 1.4, themeMode: 'light', accentKey: 'custom', customAccentHex: '#33aa77', subSizePx: 30,
+      autoPlaySubtitles: false, preferredAudioLang: 'ja', fallbackSubtitles: true, rememberState: true,
+      skipMode: 'skip_all', repeatMode: 'one', seekbarThumbStyle: 'paw', aniSkipEnabled: true,
+      settings: { showForcedSubtitles: false }, hotkeySettings: { volumeStep: 2, seekSmallSec: 3, seekLargeSec: 30, speedStep: 0.1 },
+      keybindings: { togglePlay: 'Space' }, history: [], queue: [{ filePath: 'C:\\Videos\\a.mkv', title: 'a' }, { filePath: 'C:\\Videos\\b.mkv', title: 'b' }],
+      queueIndex: 1, currentItem: { filePath: 'C:\\Videos\\b.mkv', title: 'b', duration: 1400 }, watchedQueuePaths: ['C:\\Videos\\a.mkv'],
+      speed: 1.75
+    };
+    const saved = JSON.parse(JSON.stringify(PREFS.serializePreferences(state, { currentTime: 123.4, helpers })));
+    assert.strictEqual(saved.lastPositionSec, 123.4);
+    assert.strictEqual(saved.lastQueue.length, 2);
+    assert.strictEqual(saved.showForcedSubtitles, false);
+
+    const restored = { bottomBarIcons: { eq: true } };
+    const result = PREFS.applyStoredPreferences(restored, saved, {
+      helpers, defaultHotkeySettings: { volumeStep: 5, seekSmallSec: 5, seekLargeSec: 10, speedStep: 0.25 },
+      defaultKeybindings: () => ({ togglePlay: 'K', mute: 'M' }), accentPresets: { orange: {} }
+    });
+    for (const key of ['volume', 'themeMode', 'subSizePx', 'autoPlaySubtitles', 'preferredAudioLang', 'fallbackSubtitles', 'skipMode', 'repeatMode', 'seekbarThumbStyle', 'aniSkipEnabled']) {
+      assert.deepStrictEqual(restored[key], state[key], `${key} survives a save/load`);
+    }
+    assert.strictEqual(restored.settings.showForcedSubtitles, false);
+    assert.deepStrictEqual(restored.keybindings, { togglePlay: 'Space', mute: 'M' }, 'saved bindings on top of defaults');
+    assert.deepStrictEqual(restored.hotkeySettings, state.hotkeySettings);
+    assert.strictEqual(restored.speed, 1.0, 'speed always starts at 1.0');
+    assert.strictEqual(restored.savedLastQueue.length, 2);
+    assert.strictEqual(restored.savedLastQueueIndex, 1);
+    assert.strictEqual(restored.savedLastPosition, 123.4);
+    assert.deepStrictEqual(restored.savedLastQueueWatched, ['C:\\Videos\\a.mkv']);
+    assert.deepStrictEqual(result, { themeMode: 'light', accent: '#33aa77' });
+
+    // Corrupt or hand-edited values
+    const safe = { volume: 1, subSizePx: 24, skipMode: 'prompt' };
+    const r2 = PREFS.applyStoredPreferences(safe, {
+      volume: '9', subSizePx: 1e400, themeMode: 'neon', skipMode: 'explode', seekbarThumbStyle: 'x',
+      accentKey: '__proto__', hotkeySettings: { volumeStep: 'big' }, rememberState: false, lastQueue: [{ filePath: 'x' }]
+    }, { defaultHotkeySettings: { volumeStep: 5, seekSmallSec: 5, seekLargeSec: 10, speedStep: 0.25 }, accentPresets: { orange: {} } });
+    assert.strictEqual(safe.volume, 1, 'a string volume is ignored');
+    assert.strictEqual(safe.subSizePx, 24, 'Infinity is ignored');
+    assert.strictEqual(safe.themeMode, 'dark');
+    assert.strictEqual(safe.skipMode, 'prompt');
+    assert.strictEqual(safe.seekbarThumbStyle, 'pill');
+    assert.strictEqual(safe.hotkeySettings.volumeStep, 5);
+    assert.strictEqual(safe.savedLastQueue, undefined, 'session data only restored when Remember State was on');
+    assert.strictEqual(r2.accent, null, 'unknown accent keys (also inherited ones) are ignored');
+    assert.deepStrictEqual(PREFS.applyStoredPreferences({}, null).themeMode, 'dark', 'null data does not throw');
+  });
+
+  runTest('Both playback paths apply probe results through one guarded helper', () => {
+    const appSource = fs.readFileSync(path.join(projectRoot, 'src/renderer/app.js'), 'utf8');
+    assert.strictEqual((appSource.match(/state\.probedAudioTracks = probe\.audioTracks;/g) || []).length, 1, 'probe tracks are applied in one place');
+    assert.strictEqual((appSource.match(/applyProbeTracks\(probe\);/g) || []).length, 2, 'stream and direct playback both use it');
+    assert(appSource.includes('state.currentItem === item && thisLoadGen === loadGeneration'), 'direct-playback probe checks the load generation too');
+    assert(!/owarimonogatari/.test(appSource), 'anime detection lives only in track-language.js');
+  });
+
+  runTest('app.js loads and saves preferences through the shared module', () => {
+    const appSource = fs.readFileSync(path.join(projectRoot, 'src/renderer/app.js'), 'utf8');
+    const html = fs.readFileSync(path.join(projectRoot, 'src/renderer/index.html'), 'utf8');
+    assert(appSource.includes('PREFS.serializePreferences(state'), 'savePreferencesSync uses serializePreferences');
+    assert(appSource.includes('PREFS.applyStoredPreferences(state'), 'loadPreferences uses applyStoredPreferences');
+    for (const mod of ['track-language.js', 'preferences.js']) {
+      assert(html.indexOf(`<script src="${mod}"></script>`) !== -1 && html.indexOf(`<script src="${mod}"></script>`) < html.indexOf('app.js'), `${mod} loads before app.js`);
+    }
+  });
+
+  // ==================== 2026-12-13 cleanup: structure guards ====================
+  console.log('\n--- 2026-12-13 Structure & Wiring Guards ---');
+
+  runTest('Every element a renderer module reads from `elements` is in the app.js el map and the HTML', () => {
+    const dir = path.join(projectRoot, 'src', 'renderer');
+    const appSource = fs.readFileSync(path.join(dir, 'app.js'), 'utf8');
+    const html = fs.readFileSync(path.join(dir, 'index.html'), 'utf8');
+    const elMap = new Map([...appSource.matchAll(/\n\s{4}(\w+): \$\('([^']+)'\)/g)].map((m) => [m[1], m[2]]));
+    assert(elMap.size > 100, 'el map found');
+    for (const file of fs.readdirSync(dir).filter((f) => f.endsWith('.js') && f !== 'app.js')) {
+      const src = fs.readFileSync(path.join(dir, file), 'utf8');
+      for (const [, key] of src.matchAll(/\belements\.(\w+)/g)) {
+        assert(elMap.has(key), `${file} reads elements.${key}, which app.js never provides`);
+        assert(html.includes(`id="${elMap.get(key)}"`), `${file}: #${elMap.get(key)} is missing from index.html`);
+      }
+    }
+  });
+
+  runTest('Project layout: main process in src/main, renderer in src/renderer, nothing loose in src/', () => {
+    const loose = fs.readdirSync(path.join(projectRoot, 'src')).filter((f) => !['main', 'renderer'].includes(f));
+    assert.deepStrictEqual(loose, [], 'src/ holds only main/ and renderer/');
+    const html = fs.readFileSync(path.join(projectRoot, 'src', 'renderer', 'index.html'), 'utf8');
+    for (const [, file] of html.matchAll(/<script(?: defer)? src="([^"]+)"/g)) {
+      assert(fs.existsSync(path.join(projectRoot, 'src', 'renderer', file)), `index.html loads missing ${file}`);
+    }
+    const mainSrc = fs.readFileSync(path.join(projectRoot, 'main.js'), 'utf8');
+    assert(mainSrc.includes("path.join(__dirname, 'src', 'renderer', 'index.html')"), 'main.js loads the renderer page');
+    const { APP_PAGE_URL } = require(path.join(projectRoot, 'src/main/ipc.js'));
+    assert(fs.existsSync(require('url').fileURLToPath(APP_PAGE_URL)), 'the IPC sender check points at the real page');
   });
 
   console.log('\n====================================================');

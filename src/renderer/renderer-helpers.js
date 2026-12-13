@@ -1,4 +1,4 @@
-// src/renderer-helpers.js
+// src/renderer/renderer-helpers.js
 // Pure Helper Functions, Subtitle Engines & State Guards for CopyCat Media Player
 // Universal Module Definition: Runs in both Node.js test runner and Browser / Electron Renderer
 

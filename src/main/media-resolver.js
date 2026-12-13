@@ -354,84 +354,39 @@ function detectSubtitleLanguage(text) {
   return null;
 }
 
-const terminatedPidsGlobal = new Set();
-
-/**
- * Safely kill process and process tree on Windows/Unix with graceful fallback
- */
-function terminateProcessTree(proc) {
-  if (!proc) return;
-  try {
-    if (proc._terminated) return;
-    proc._terminated = true;
-
-    const pid = proc.pid;
-    if (pid && terminatedPidsGlobal.has(pid)) return;
-    if (pid) {
-      terminatedPidsGlobal.add(pid);
-      if (terminatedPidsGlobal.size > 200) {
-        const firstKey = terminatedPidsGlobal.values().next().value;
-        terminatedPidsGlobal.delete(firstKey);
-      }
-    }
-
-    if (proc.killed || (proc.exitCode !== null && proc.exitCode !== undefined)) {
-      return;
-    }
-
-    try { proc.kill('SIGKILL'); } catch {}
-
-    if (process.platform === 'win32' && pid && typeof pid === 'number') {
-      let hasExited = Boolean(proc.killed || proc.exitCode !== null);
-      const onExit = () => { hasExited = true; };
-      if (typeof proc.once === 'function') {
-        proc.once('exit', onExit);
-        proc.once('close', onExit);
-      }
-
-      const taskTimer = setTimeout(() => {
-        if (hasExited || proc.exitCode !== null) return;
-        try {
-          process.kill(pid, 0);
-          const killer = spawn('taskkill', ['/pid', String(pid), '/T', '/F'], { windowsHide: true });
-          killer.on('error', () => {});
-          killer.unref();
-        } catch {}
-      }, 120);
-      if (typeof taskTimer.unref === 'function') taskTimer.unref();
-    }
-  } catch {}
-}
+// Process termination, stderr draining and quit-time cleanup live in process-utils.js,
+// shared with stream-manager.js.
+const { terminateProcessTree, drainStderr, trackProcess } = require('./process-utils');
 
 const TECHNICAL_SUB_HANDLER_REGEX = /^(SubtitleHandler|Timed Text Media Handler|GPAC Streaming Text Handler|MPEG-4 Timed Text|Text|Subtitles|handler|und)$/i;
 const FORCED_SUB_REGEX = /\b(inserts?|forced)\b|signs\s*(?:&|and)\s*songs|\bsigns\b/i;
 
 function resolveSubtitleLanguageName(lang) {
   if (!lang) return '';
-  if (/jpn|ja/i.test(lang)) return 'Japanese';
-  if (/eng|en/i.test(lang)) return 'English';
-  if (/hun|hu/i.test(lang)) return 'Hungarian';
-  if (/ger|deu|de/i.test(lang)) return 'German';
-  if (/spa|es/i.test(lang)) return 'Spanish';
-  if (/fre|fra|fr/i.test(lang)) return 'French';
-  if (/ita|it/i.test(lang)) return 'Italian';
-  if (/rus|ru/i.test(lang)) return 'Russian';
-  if (/chi|zho|zht|zh/i.test(lang)) return 'Chinese';
-  if (/kor|ko/i.test(lang)) return 'Korean';
-  if (/ind|in|id/i.test(lang)) return 'Indonesian';
-  if (/tha|th/i.test(lang)) return 'Thai';
-  if (/ara|ar/i.test(lang)) return 'Arabic';
-  if (/por|pob|pt/i.test(lang)) return 'Portuguese';
-  if (/vie|vi/i.test(lang)) return 'Vietnamese';
-  if (/pol|pl/i.test(lang)) return 'Polish';
-  if (/tur|tr/i.test(lang)) return 'Turkish';
-  if (/hin|hi/i.test(lang)) return 'Hindi';
-  if (/nld|dut|nl/i.test(lang)) return 'Dutch';
-  if (/cze|ces|cs/i.test(lang)) return 'Czech';
-  if (/rum|ron|ro/i.test(lang)) return 'Romanian';
-  if (/ell|gre|el/i.test(lang)) return 'Greek';
-  if (/swe|sv/i.test(lang)) return 'Swedish';
-  if (/ukr|uk/i.test(lang)) return 'Ukrainian';
+  if (/^(?:jpn|ja)\b/i.test(lang)) return 'Japanese';
+  if (/^(?:eng|en)\b/i.test(lang)) return 'English';
+  if (/^(?:hun|hu)\b/i.test(lang)) return 'Hungarian';
+  if (/^(?:ger|deu|de)\b/i.test(lang)) return 'German';
+  if (/^(?:spa|es)\b/i.test(lang)) return 'Spanish';
+  if (/^(?:fre|fra|fr)\b/i.test(lang)) return 'French';
+  if (/^(?:ita|it)\b/i.test(lang)) return 'Italian';
+  if (/^(?:rus|ru)\b/i.test(lang)) return 'Russian';
+  if (/^(?:chi|zho|zht|zh)\b/i.test(lang)) return 'Chinese';
+  if (/^(?:kor|ko)\b/i.test(lang)) return 'Korean';
+  if (/^(?:ind|in|id)\b/i.test(lang)) return 'Indonesian';
+  if (/^(?:tha|th)\b/i.test(lang)) return 'Thai';
+  if (/^(?:ara|ar)\b/i.test(lang)) return 'Arabic';
+  if (/^(?:por|pob|pt)\b/i.test(lang)) return 'Portuguese';
+  if (/^(?:vie|vi)\b/i.test(lang)) return 'Vietnamese';
+  if (/^(?:pol|pl)\b/i.test(lang)) return 'Polish';
+  if (/^(?:tur|tr)\b/i.test(lang)) return 'Turkish';
+  if (/^(?:hin|hi)\b/i.test(lang)) return 'Hindi';
+  if (/^(?:nld|dut|nl)\b/i.test(lang)) return 'Dutch';
+  if (/^(?:cze|ces|cs)\b/i.test(lang)) return 'Czech';
+  if (/^(?:rum|ron|ro)\b/i.test(lang)) return 'Romanian';
+  if (/^(?:ell|gre|el)\b/i.test(lang)) return 'Greek';
+  if (/^(?:swe|sv)\b/i.test(lang)) return 'Swedish';
+  if (/^(?:ukr|uk)\b/i.test(lang)) return 'Ukrainian';
   return '';
 }
 
@@ -542,11 +497,15 @@ function probeMediaFile(filePath) {
         filePath
       ];
 
-      proc = spawn(FFPROBE_PATH, args, { windowsHide: true });
+      proc = trackProcess(spawn(FFPROBE_PATH, args, { windowsHide: true }));
+      const getStderr = drainStderr(proc); // keeps the pipe from filling up and blocking ffprobe
       let out = '';
 
+      // Decode as one UTF-8 stream so multi-byte characters split across
+      // chunk boundaries (Japanese titles, umlauts) are not turned into U+FFFD.
+      proc.stdout.setEncoding('utf8');
       proc.stdout.on('data', (chunk) => {
-        out += chunk.toString();
+        out += chunk;
       });
 
       proc.on('error', (err) => {
@@ -557,10 +516,13 @@ function probeMediaFile(filePath) {
         resolve({ ok: false, duration: 0, videoCodec: null, audioCodec: null, chapters: [] });
       });
 
-      proc.on('close', async () => {
+      proc.on('close', async (code) => {
         if (finished) return;
         finished = true;
         clearTimeout(timer);
+        if (code !== 0) {
+          logger.warn(`ffprobe exited with code ${code} for "${filePath}"${getStderr() ? `: ${getStderr()}` : ''}`);
+        }
       try {
         const parsed = JSON.parse(out || '{}');
         const streams = parsed.streams || [];
@@ -579,60 +541,60 @@ function probeMediaFile(filePath) {
 
           // Infer language code from name / handler if missing or undefined
           if (!lang && name) {
-            if (/japanese|ja-jp|jpn/i.test(name)) lang = 'ja';
-            else if (/english|en-us|eng/i.test(name)) lang = 'en';
-            else if (/hungarian|magyar|hun/i.test(name)) lang = 'hu';
-            else if (/german|deutsch|ger|deu|de/i.test(name)) lang = 'de';
-            else if (/spanish|español|spa|es/i.test(name)) lang = 'es';
-            else if (/french|français|fre|fra|fr/i.test(name)) lang = 'fr';
-            else if (/italian|italiano|ita|it/i.test(name)) lang = 'it';
-            else if (/russian|rus|ru/i.test(name)) lang = 'ru';
-            else if (/portuguese|por|pt/i.test(name)) lang = 'pt';
-            else if (/polish|pol|pl/i.test(name)) lang = 'pl';
-            else if (/turkish|tur|tr/i.test(name)) lang = 'tr';
-            else if (/chinese|zho|chi|zh/i.test(name)) lang = 'zh';
-            else if (/korean|kor|ko/i.test(name)) lang = 'ko';
+            if (/japanese|\bja-jp\b|\bjpn\b/i.test(name)) lang = 'ja';
+            else if (/english|\ben-us\b|\beng\b/i.test(name)) lang = 'en';
+            else if (/hungarian|magyar|\bhun\b/i.test(name)) lang = 'hu';
+            else if (/german|deutsch|\b(?:ger|deu|de)\b/i.test(name)) lang = 'de';
+            else if (/spanish|español|\b(?:spa|es)\b/i.test(name)) lang = 'es';
+            else if (/french|français|\b(?:fre|fra|fr)\b/i.test(name)) lang = 'fr';
+            else if (/italian|italiano|\b(?:ita|it)\b/i.test(name)) lang = 'it';
+            else if (/russian|\b(?:rus|ru)\b/i.test(name)) lang = 'ru';
+            else if (/portuguese|\b(?:por|pt)\b/i.test(name)) lang = 'pt';
+            else if (/polish|\b(?:pol|pl)\b/i.test(name)) lang = 'pl';
+            else if (/turkish|\b(?:tur|tr)\b/i.test(name)) lang = 'tr';
+            else if (/chinese|\b(?:zho|chi|zh)\b/i.test(name)) lang = 'zh';
+            else if (/korean|\b(?:kor|ko)\b/i.test(name)) lang = 'ko';
           }
 
           if (!name || name === 'SoundHandler' || /^Audio Track/i.test(name) || /^Default/i.test(name) || /^(Japanese|English|Hungarian|German|Spanish|French|Italian|Russian|Portuguese|Polish|Turkish)$/i.test(name.trim())) {
-            if (/jpn|ja/i.test(lang)) {
+            if (/^(?:jpn|ja)\b/i.test(lang)) {
               name = 'Japanese (Original)';
               if (!lang) lang = 'ja';
-            } else if (/eng|en/i.test(lang)) {
+            } else if (/^(?:eng|en)\b/i.test(lang)) {
               name = isAnime ? 'English (Dub)' : (isDub ? 'English (Dub)' : 'English');
               if (!lang) lang = 'en';
-            } else if (/hun|hu/i.test(lang)) {
+            } else if (/^(?:hun|hu)\b/i.test(lang)) {
               name = 'Hungarian';
               if (!lang) lang = 'hu';
-            } else if (/ger|deu|de/i.test(lang)) {
+            } else if (/^(?:ger|deu|de)\b/i.test(lang)) {
               name = 'German';
               if (!lang) lang = 'de';
-            } else if (/spa|es/i.test(lang)) {
+            } else if (/^(?:spa|es)\b/i.test(lang)) {
               name = 'Spanish';
               if (!lang) lang = 'es';
-            } else if (/fre|fra|fr/i.test(lang)) {
+            } else if (/^(?:fre|fra|fr)\b/i.test(lang)) {
               name = 'French';
               if (!lang) lang = 'fr';
-            } else if (/ita|it/i.test(lang)) {
+            } else if (/^(?:ita|it)\b/i.test(lang)) {
               name = 'Italian';
               if (!lang) lang = 'it';
-            } else if (/por|pob|pt/i.test(lang)) {
+            } else if (/^(?:por|pob|pt)\b/i.test(lang)) {
               name = 'Portuguese';
               if (!lang) lang = 'pt';
-            } else if (/rus|ru/i.test(lang)) {
+            } else if (/^(?:rus|ru)\b/i.test(lang)) {
               name = 'Russian';
               if (!lang) lang = 'ru';
-            } else if (/pol|pl/i.test(lang)) {
+            } else if (/^(?:pol|pl)\b/i.test(lang)) {
               name = 'Polish';
               if (!lang) lang = 'pl';
-            } else if (/tur|tr/i.test(lang)) {
+            } else if (/^(?:tur|tr)\b/i.test(lang)) {
               name = 'Turkish';
               if (!lang) lang = 'tr';
             } else if (isAnime && aStreams.length === 2) {
               name = idx === 0 ? (isDub ? 'English (Dub)' : 'Japanese (Original)') : (isDub ? 'Japanese (Original)' : 'English (Dub)');
               if (!lang) lang = idx === 0 ? (isDub ? 'en' : 'ja') : (isDub ? 'ja' : 'en');
             } else if (isAnime && aStreams.length === 1) {
-              if (/eng|en/i.test(lang) || /english/i.test(name)) {
+              if (/^(?:eng|en)\b/i.test(lang) || /english/i.test(name)) {
                 name = 'English (Dub)';
                 if (!lang) lang = 'en';
               } else {
@@ -745,10 +707,24 @@ function findAutoSubtitle(mediaFilePath, directoryEntries = null) {
     const dir = path.dirname(mediaFilePath);
     const base = path.basename(mediaFilePath, path.extname(mediaFilePath));
 
-    for (const ext of SUB_EXTENSIONS) {
-      const candidate = path.join(dir, base + ext);
-      if (fs.existsSync(candidate)) {
-        return candidate;
+    if (Array.isArray(directoryEntries)) {
+      // A folder scan already has the listing: match against it instead of one
+      // synchronous existsSync per subtitle extension per file (slow on network shares).
+      const byLowerName = new Map();
+      for (const f of directoryEntries) {
+        const name = typeof f === 'string' ? f : f?.name;
+        if (name) byLowerName.set(name.toLowerCase(), name);
+      }
+      for (const ext of SUB_EXTENSIONS) {
+        const hit = byLowerName.get((base + ext).toLowerCase());
+        if (hit) return path.join(dir, hit);
+      }
+    } else {
+      for (const ext of SUB_EXTENSIONS) {
+        const candidate = path.join(dir, base + ext);
+        if (fs.existsSync(candidate)) {
+          return candidate;
+        }
       }
     }
 
@@ -787,23 +763,33 @@ function toMediaUrl(filePath) {
   return pathToFileURL(resolved).href.replace(/^file:\/\//i, 'media://');
 }
 
+/** Strip Win32 namespace prefixes (\\?\C:\..., \\.\C:\...) so they cannot dodge the rules. */
+function stripWin32NamespacePrefix(p) {
+  return p.replace(/^[\\/]{2}[?.][\\/]/, '');
+}
+
 /**
- * Check if a path points to or traverses into a sensitive system directory or credential store
- * @param {string} targetPath
- * @returns {boolean}
+ * The actual blocklist rules, applied to one spelling of a path.
+ * @param {string} resolved absolute path
+ * @param {string} raw the path as given (used for drive-root checks on non-Windows test hosts)
  */
-function isSensitivePath(targetPath) {
-  if (!targetPath || typeof targetPath !== 'string') return true;
-  const resolved = path.resolve(targetPath);
+function matchesSensitiveRules(resolved, raw) {
   const normalized = path.normalize(resolved).toLowerCase();
+  const rawNormalized = String(raw || '').replace(/\//g, '\\').toLowerCase();
 
   // 1. Windows directory and System directories (C:\Windows, System32, SysWOW64, WinSxS)
   const winDir = (process.env.WINDIR || process.env.SystemRoot || 'C:\\Windows').toLowerCase();
   if (normalized === winDir || normalized.startsWith(winDir + path.sep)) {
     return true;
   }
+  // A Windows folder at the root of any drive (other installs). Only at the root:
+  // D:\Videos\Windows\clip.mp4 is an ordinary media folder.
+  const driveRootWindows = /^[a-z]:\\windows(\\|$)/;
+  if (driveRootWindows.test(normalized) || driveRootWindows.test(rawNormalized)) {
+    return true;
+  }
 
-  // 2. Sensitive credential stores, SSH keys, cloud tokens in User Profile and AppData
+  // 2. Sensitive credential stores, SSH keys, cloud tokens and this app's own data
   const userProfile = (process.env.USERPROFILE || '').toLowerCase();
   const appData = (process.env.APPDATA || '').toLowerCase();
   const localAppData = (process.env.LOCALAPPDATA || '').toLowerCase();
@@ -814,13 +800,15 @@ function isSensitivePath(targetPath) {
     userProfile ? path.join(userProfile, '.gnupg').toLowerCase() : '',
     userProfile ? path.join(userProfile, '.azure').toLowerCase() : '',
     userProfile ? path.join(userProfile, '.docker').toLowerCase() : '',
+    userProfile ? path.join(userProfile, '.kube').toLowerCase() : '',
     appData ? path.join(appData, 'microsoft', 'credentials').toLowerCase() : '',
     appData ? path.join(appData, 'microsoft', 'vault').toLowerCase() : '',
     appData ? path.join(appData, 'microsoft', 'protect').toLowerCase() : '',
     localAppData ? path.join(localAppData, 'microsoft', 'credentials').toLowerCase() : '',
     localAppData ? path.join(localAppData, 'microsoft', 'vault').toLowerCase() : '',
-    localAppData ? path.join(localAppData, 'google', 'chrome', 'user data').toLowerCase() : '',
-    appData ? path.join(appData, 'mozilla', 'firefox', 'profiles').toLowerCase() : ''
+    // CopyCat's own userData (session, settings, logs)
+    appData ? path.join(appData, 'copycat media player').toLowerCase() : '',
+    appData ? path.join(appData, 'copycat-media-player').toLowerCase() : ''
   ].filter(Boolean);
 
   for (const sDir of sensitiveDirs) {
@@ -829,15 +817,14 @@ function isSensitivePath(targetPath) {
     }
   }
 
-  // 3. Pattern-based catch for sensitive directories regardless of specific user profile drive or username
+  // 3. Pattern-based catch regardless of drive or user name
   if (
-    /[\\/]\.ssh([\\/]|$)/i.test(normalized) ||
-    /[\\/]\.aws([\\/]|$)/i.test(normalized) ||
-    /[\\/]\.gnupg([\\/]|$)/i.test(normalized) ||
-    /[\\/]\.azure([\\/]|$)/i.test(normalized) ||
+    /[\\/]\.(ssh|aws|gnupg|azure|docker|kube)([\\/]|$)/i.test(normalized) ||
     /[\\/]microsoft[\\/](credentials|vault|protect)([\\/]|$)/i.test(normalized) ||
-    /[\\/]windows[\\/]/i.test(normalized) ||
-    /^[a-z]:[\\/]windows$/i.test(normalized)
+    // Browser profiles: cookies, saved passwords, session tokens
+    /[\\/](google[\\/]chrome|microsoft[\\/]edge|bravesoftware[\\/]brave-browser|vivaldi|chromium)[\\/]user data([\\/]|$)/i.test(normalized) ||
+    /[\\/]opera software([\\/]|$)/i.test(normalized) ||
+    /[\\/](mozilla[\\/]firefox|thunderbird)[\\/]profiles([\\/]|$)/i.test(normalized)
   ) {
     return true;
   }
@@ -855,6 +842,32 @@ function isSensitivePath(targetPath) {
     return true;
   }
 
+  return false;
+}
+
+/**
+ * Check if a path points to or traverses into a sensitive system directory or credential store.
+ * The rules are applied to the path as given and to its real location, so junctions,
+ * symlinks and 8.3 short names (USERDA~1, "Lokale Einstellungen" -> AppData\Local) cannot
+ * be used to reach a blocked folder.
+ * @param {string} targetPath
+ * @returns {boolean}
+ */
+function isSensitivePath(targetPath) {
+  if (!targetPath || typeof targetPath !== 'string') return true;
+  const raw = stripWin32NamespacePrefix(targetPath);
+  const resolved = path.resolve(raw);
+  if (matchesSensitiveRules(resolved, raw)) return true;
+
+  let real = null;
+  try {
+    real = fs.realpathSync.native(resolved);
+  } catch {
+    real = null; // missing paths have nothing to read; the open will fail anyway
+  }
+  if (real && real.toLowerCase() !== resolved.toLowerCase() && matchesSensitiveRules(real, real)) {
+    return true;
+  }
   return false;
 }
 
@@ -1189,6 +1202,42 @@ function resolveCliMediaFile(argv) {
   return null;
 }
 
+async function pathExists(p) {
+  try {
+    await fs.promises.access(p, fs.constants.F_OK);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Non-blocking variant of resolveCliMediaFile, used at startup and for second-instance opens
+ * so double-clicking a file in a large (network) folder does not freeze the main process.
+ * @param {Array} argv
+ * @returns {Promise<Object|null>} { item, folder } or null
+ */
+async function resolveCliMediaFileAsync(argv) {
+  if (!Array.isArray(argv)) return null;
+  for (let i = 1; i < argv.length; i++) {
+    const raw = argv[i];
+    if (!raw || typeof raw !== 'string') continue;
+    const clean = raw.replace(/^["']|["']$/g, '').trim();
+    if (!clean || clean.startsWith('-') || clean === '.') continue;
+    const resolved = path.resolve(clean);
+    const ext = path.extname(clean).toLowerCase() || path.extname(resolved).toLowerCase();
+    if (!MEDIA_EXTENSIONS.has(ext)) continue;
+    const canonicalPath = (await pathExists(resolved)) ? resolved : ((await pathExists(clean)) ? clean : null);
+    if (!canonicalPath) continue;
+    const folder = await scanMediaFolderAsync(path.dirname(path.resolve(canonicalPath)));
+    const wanted = path.resolve(canonicalPath).toLowerCase();
+    const item = (folder.items || []).find((it) => it.filePath.toLowerCase() === wanted)
+      || await buildMediaItemAsync(canonicalPath);
+    return { item, folder };
+  }
+  return null;
+}
+
 /**
  * Extract embedded subtitle stream from a media file directly to WebVTT string
  * Includes safety timeout to prevent hanging the media probe chain on corrupt files.
@@ -1214,17 +1263,19 @@ function extractEmbeddedSubtitleVtt(filePath, trackIndex = 0, timeoutMs = 8000) 
         timer.unref();
       }
 
-      proc = spawn(FFMPEG_PATH, [
+      proc = trackProcess(spawn(FFMPEG_PATH, [
         '-nostdin',
         '-v', 'error',
         '-i', filePath,
         '-map', `0:s:${trackIndex}`,
         '-f', 'webvtt',
         '-'
-      ], { windowsHide: true });
+      ], { windowsHide: true }));
+      const getStderr = drainStderr(proc);
 
       let vtt = '';
-      proc.stdout.on('data', (d) => { vtt += d.toString(); });
+      proc.stdout.setEncoding('utf8'); // keep multi-byte cue text intact across chunks
+      proc.stdout.on('data', (d) => { vtt += d; });
       proc.on('close', (code) => {
         if (finished) return;
         finished = true;
@@ -1232,6 +1283,7 @@ function extractEmbeddedSubtitleVtt(filePath, trackIndex = 0, timeoutMs = 8000) 
         if (code === 0 && vtt.trim().length > 0) {
           resolve({ ok: true, content: vtt });
         } else {
+          logger.warn(`Embedded subtitle extraction failed (code ${code}) for "${filePath}"${getStderr() ? `: ${getStderr()}` : ''}`);
           resolve({ ok: false, content: null });
         }
       });
@@ -1301,6 +1353,7 @@ module.exports = {
   findAutoSubtitle,
   extractEmbeddedSubtitleVtt,
   terminateProcessTree,
+  resolveCliMediaFileAsync,
   toMediaUrl,
   buildMediaItem,
   buildMediaItemAsync,

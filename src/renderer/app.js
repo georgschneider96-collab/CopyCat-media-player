@@ -14,6 +14,9 @@
   const DRAWER_QUEUE = window.CopyCatDrawerQueue || {};
   const CHAPTER_ENGINE = window.CopyCatChapterEngine || {};
   const HOTKEY_ENGINE = window.CopyCatHotkeyEngine || {};
+  const TRACK_LANG = window.CopyCatTrackLanguage;
+  const PREFS = window.CopyCatPreferences;
+  const HOVER_THUMBNAIL = window.CopyCatHoverThumbnail;
 
   const filterDialogueSubtitleTracks = HELPERS.filterDialogueSubtitleTracks || ((tracks) => (tracks || []).filter((st) => !st.isForced));
   const resolveStudioTag = HELPERS.resolveStudioTag || ((tags) => '');
@@ -51,7 +54,8 @@
   const ACTION_DEFINITIONS = HOTKEY_ENGINE.ACTION_DEFINITIONS || [];
   const cloneDefaultKeybindings = HOTKEY_ENGINE.cloneDefaultKeybindings || (() => ({}));
 
-  const STORAGE_KEY = 'copycat_media_player_prefs_v1';
+  const STORAGE_KEY = PREFS.STORAGE_KEY;
+  const PREF_HELPERS = { sanitizeFolderForStorage, sanitizeMediaItemForStorage, sanitizeQueueForStorage, sanitizeHistoryForStorage };
 
   // ==================== STATE ====================
   const state = {
@@ -417,9 +421,9 @@
     inpTuneSeekSmall: $('inp-tune-seek-small'),
     inpTuneSeekLarge: $('inp-tune-seek-large'),
     inpTuneSpeed: $('inp-tune-speed'),
+    hotkeysTableContainer: $('hotkeys-table-container'),
     btnResetHotkeys: $('btn-reset-hotkeys'),
     btnResetAllSettings: $('btn-reset-all-settings'),
-    hotkeysTableContainer: $('hotkeys-table-container'),
 
     btnThemeDark: $('btn-theme-dark'),
     btnThemeLight: $('btn-theme-light'),
@@ -571,100 +575,27 @@
   }
 
   // ==================== MULTI-TRACK AUDIO & DUAL AUDIO SWITCHER ====================
-  const LANG_PATTERNS = {
-    en: /\b(en|eng|english)\b/i,
-    ja: /\b(ja|jpn|japanese)\b/i,
-    de: /\b(de|deu|ger|german|deutsch)\b/i,
-    hu: /\b(hu|hun|hungarian|magyar)\b/i,
-    es: /\b(es|spa|spanish|español)\b/i,
-    fr: /\b(fr|fre|fra|french|français)\b/i,
-    it: /\b(it|ita|italian|italiano)\b/i,
-    pt: /\b(pt|por|portuguese|português)\b/i,
-    ru: /\b(ru|rus|russian)\b/i,
-    zh: /\b(zh|zho|chi|chinese)\b/i,
-    ko: /\b(ko|kor|korean)\b/i,
-    in: /\b(in|id|ind|indonesian)\b/i,
-    th: /\b(th|tha|thai)\b/i
-  };
+  // Language detection, labels and track choices live in src/track-language.js.
+  const {
+    formatLanguageTag,
+    formatLabelWithTag,
+    detectLanguageCodeFromTrack,
+    normalizeLangCode,
+    matchesLanguage
+  } = TRACK_LANG;
 
-  const ISO_LANG_TAGS = {
-    en: 'ENG', eng: 'ENG',
-    ja: 'JPN', jpn: 'JPN',
-    de: 'DEU', deu: 'DEU', ger: 'DEU',
-    hu: 'HUN', hun: 'HUN',
-    es: 'SPA', spa: 'SPA',
-    fr: 'FRA', fra: 'FRA', fre: 'FRA',
-    it: 'ITA', ita: 'ITA',
-    pt: 'POR', por: 'POR',
-    ru: 'RUS', rus: 'RUS',
-    zh: 'ZHO', zho: 'ZHO', chi: 'ZHO',
-    ko: 'KOR', kor: 'KOR',
-    th: 'THA', tha: 'THA',
-    id: 'IND', ind: 'IND', in: 'IND',
-    tr: 'TUR', tur: 'TUR',
-    pl: 'POL', pol: 'POL',
-    nl: 'NLD', nld: 'NLD', dut: 'NLD',
-    uk: 'UKR', ukr: 'UKR',
-    cs: 'CES', cze: 'CES', ces: 'CES',
-    ro: 'RON', rum: 'RON', ron: 'RON',
-    el: 'ELL', ell: 'ELL', gre: 'ELL',
-    sv: 'SWE', swe: 'SWE',
-    ar: 'ARA', ara: 'ARA',
-    vi: 'VIE', vie: 'VIE',
-    hi: 'HIN', hin: 'HIN'
-  };
-
-  function formatLanguageTag(langCode) {
-    if (!langCode || typeof langCode !== 'string') return '';
-    const clean = langCode.trim().toLowerCase();
-    if (!clean || clean === 'und') return '';
-    return ISO_LANG_TAGS[clean] || (clean.length <= 4 ? clean.toUpperCase() : '');
-  }
-
-  function formatLabelWithTag(baseName, langCode) {
-    let label = (baseName || '').trim();
-    const tag = formatLanguageTag(langCode);
-    if (!tag) return label;
-    if (new RegExp(`\\[\\s*${tag}\\s*\\]`, 'i').test(label) || /\[[A-Z0-9_-]{2,4}\]/i.test(label)) {
-      return label;
-    }
-    return `${label} [${tag}]`;
-  }
-
-  function detectLanguageCodeFromTrack(trackOrObj) {
-    if (!trackOrObj) return null;
-    const str = typeof trackOrObj === 'string'
-      ? trackOrObj
-      : `${trackOrObj.lang || ''} ${trackOrObj.language || ''} ${trackOrObj.name || ''} ${trackOrObj.label || ''} ${trackOrObj.title || ''}`;
-    for (const [code, pattern] of Object.entries(LANG_PATTERNS)) {
-      if (pattern.test(str)) return code;
-    }
-    const rawLang = (typeof trackOrObj === 'object' ? (trackOrObj.lang || trackOrObj.language) : null);
-    if (rawLang && typeof rawLang === 'string' && rawLang.trim().length >= 2 && rawLang.trim().toLowerCase() !== 'und') {
-      return rawLang.trim().toLowerCase();
-    }
-    return null;
-  }
-
-  function normalizeLangCode(codeOrName) {
-    if (!codeOrName || typeof codeOrName !== 'string') return null;
-    const trimmed = codeOrName.trim().toLowerCase();
-    for (const [code, pattern] of Object.entries(LANG_PATTERNS)) {
-      if (pattern.test(trimmed)) return code;
-    }
-    return trimmed;
-  }
-
-  function matchesLanguage(track, langCode) {
-    if (!track || !langCode || langCode === 'none') return false;
-    const pattern = LANG_PATTERNS[langCode];
-    const lang = (track.lang || track.language || '').toLowerCase();
-    const name = (track.name || track.label || track.title || '').toLowerCase();
-    if (pattern) {
-      return pattern.test(lang) || pattern.test(name);
-    }
-    const target = langCode.toLowerCase();
-    return lang.includes(target) || name.includes(target);
+  /** Anime/dub context of the current item, used for audio track labels. */
+  function getCurrentTrackContext() {
+    const currentItem = getCurrentItem();
+    const itemTitle = currentItem?.title || currentItem?.name || currentItem?.filePath || '';
+    return {
+      isDub: TRACK_LANG.isDubTitle(itemTitle),
+      isAnime: TRACK_LANG.isLikelyAnime(itemTitle, {
+        hasChapters: Boolean(state.currentChapters && state.currentChapters.length > 0),
+        hasSegments: Boolean(state.currentSegments && state.currentSegments.length > 0),
+        hasSubtitleCues: Boolean(state.subCues && state.subCues.length > 0)
+      })
+    };
   }
 
   function getAudioTracksList() {
@@ -678,68 +609,9 @@
       }));
     }
 
-    const currentItem = getCurrentItem();
-    const itemTitle = currentItem?.title || currentItem?.name || currentItem?.filePath || '';
-    const isDub = /dub/i.test(itemTitle);
-    const isAnime = /(?:\[.*?\]|\b(?:ep(?:isode)?\.?\s*\d+|s\d+\s*e\d+|season\s*\d+|owarimonogatari|monogatari|naruto|piece|bleach|jujutsu|frieren|knight|elaina|witch|slime|re:zero|titan|hero|dungeon|isekai|danmachi|sword|art|online|shield|solo|leveling)\b)/i.test(itemTitle)
-      || (state.currentChapters && state.currentChapters.length > 0)
-      || (state.currentSegments && state.currentSegments.length > 0)
-      || (state.subCues && state.subCues.length > 0)
-      || /copycat/i.test(itemTitle);
-
-    const resolveTrackLabel = (rawName, langCode, idx, totalTracks) => {
-      let name = rawName || '';
-      let lang = (langCode || '').toLowerCase().trim();
-      if (!lang || lang === 'und') {
-        const inferred = detectLanguageCodeFromTrack(name);
-        if (inferred) lang = inferred;
-      }
-      if (/jpn|ja/i.test(lang)) {
-        return 'Japanese (Original)';
-      } else if (/eng|en/i.test(lang)) {
-        return isAnime ? 'English (Dub)' : (isDub ? 'English (Dub)' : 'English');
-      } else if (/ger|deu|de/i.test(lang)) {
-        return 'German';
-      } else if (/hungarian|magyar|hun|hu/i.test(lang)) {
-        return 'Hungarian';
-      } else if (/fra|fre|fr/i.test(lang)) {
-        return 'French';
-      } else if (/spa|es/i.test(lang)) {
-        return 'Spanish';
-      } else if (/ita|it/i.test(lang)) {
-        return 'Italian';
-      } else if (/rus|ru/i.test(lang)) {
-        return 'Russian';
-      } else if (/por|pt/i.test(lang)) {
-        return 'Portuguese';
-      } else if (/pol|pl/i.test(lang)) {
-        return 'Polish';
-      } else if (/tur|tr/i.test(lang)) {
-        return 'Turkish';
-      } else if (/chi|zho|zh/i.test(lang)) {
-        return 'Chinese';
-      } else if (/kor|ko/i.test(lang)) {
-        return 'Korean';
-      }
-
-      if (/japanese|ja-jp|jpn/i.test(name)) return 'Japanese (Original)';
-      if (/english|en-us|eng/i.test(name)) return isAnime ? 'English (Dub)' : (isDub ? 'English (Dub)' : 'English');
-      if (/hungarian|magyar|hun/i.test(name)) return 'Hungarian';
-      if (/german|deutsch|ger|deu/i.test(name)) return 'German';
-      if (/french|français|fre|fra/i.test(name)) return 'French';
-      if (/spanish|español|spa/i.test(name)) return 'Spanish';
-
-      if (!name || name === 'SoundHandler' || /^audio\s*track/i.test(name) || /^track\s*\d+/i.test(name) || /^default/i.test(name)) {
-        if (isAnime) {
-          if (totalTracks > 1) {
-            return idx === 0 ? (isDub ? 'English (Dub)' : 'Japanese (Original)') : (isDub ? 'Japanese (Original)' : 'English (Dub)');
-          }
-          return isDub ? 'English (Dub)' : 'Japanese (Original)';
-        }
-        return `Audio Track ${idx + 1}${lang ? ` [${lang.toUpperCase()}]` : ''}`;
-      }
-      return name;
-    };
+    const trackContext = getCurrentTrackContext();
+    const resolveTrackLabel = (rawName, langCode, idx, totalTracks) =>
+      TRACK_LANG.resolveAudioTrackLabel(rawName, langCode, idx, totalTracks, trackContext);
 
     if (el.video && el.video.audioTracks && el.video.audioTracks.length > 0) {
       const list = [];
@@ -753,7 +625,7 @@
         const probedLang = (probed?.lang && probed.lang !== 'und') ? probed.lang : '';
         const trackLang = (t.language && t.language !== 'und') ? t.language : '';
         const inferredLang = detectLanguageCodeFromTrack(rawName) || '';
-        const langCode = probedLang || trackLang || inferredLang || (isAnime ? (isDub ? (i === 0 ? 'eng' : 'jpn') : (i === 0 ? 'jpn' : 'eng')) : '');
+        const langCode = probedLang || trackLang || inferredLang || TRACK_LANG.guessAnimeTrackLanguage(i, trackContext);
         const name = resolveTrackLabel(rawName, langCode, i, totalTracks);
         list.push({
           index: i,
@@ -771,7 +643,7 @@
         const rawName = p.name || '';
         const probedLang = (p.lang && p.lang !== 'und') ? p.lang : '';
         const inferredLang = detectLanguageCodeFromTrack(rawName) || '';
-        const langCode = probedLang || inferredLang || (isAnime ? (isDub ? (idx === 0 ? 'eng' : 'jpn') : (idx === 0 ? 'jpn' : 'eng')) : '');
+        const langCode = probedLang || inferredLang || TRACK_LANG.guessAnimeTrackLanguage(idx, trackContext);
         const name = resolveTrackLabel(rawName, langCode, idx, totalTracks);
         return {
           index: idx,
@@ -788,14 +660,7 @@
   function syncAudioTracksDropdown() {
     if (!el.selAudioTrack) return;
     const tracks = getAudioTracksList();
-    const currentItem = getCurrentItem();
-    const itemTitle = currentItem?.title || currentItem?.name || currentItem?.filePath || '';
-    const isDub = /dub/i.test(itemTitle);
-    const isAnime = /(?:\[.*?\]|\b(?:ep(?:isode)?\.?\s*\d+|s\d+\s*e\d+|season\s*\d+|owarimonogatari|monogatari|naruto|piece|bleach|jujutsu|frieren|knight|elaina|witch|slime|re:zero|titan|hero|dungeon|isekai|danmachi|sword|art|online|shield|solo|leveling)\b)/i.test(itemTitle)
-      || (state.currentChapters && state.currentChapters.length > 0)
-      || (state.currentSegments && state.currentSegments.length > 0)
-      || (state.subCues && state.subCues.length > 0)
-      || /copycat/i.test(itemTitle);
+    const { isAnime, isDub } = getCurrentTrackContext();
 
     if (tracks.length <= 1) {
       let label = tracks.length === 1 ? tracks[0].name : '';
@@ -825,8 +690,8 @@
     // Rebuild options only when necessary, preserving focus & preventing dropdown flicker
     const newOptionsHtml = tracks.map((t, idx) => {
       let label = t.name;
-      if (/japanese|ja/i.test(label) || /jpn/i.test(t.lang || '')) label = 'Japanese (Original)';
-      else if (/english|en/i.test(label) || /eng/i.test(t.lang || '')) label = 'English (Dub)';
+      if (/japanese|\bja\b/i.test(label) || /jpn/i.test(t.lang || '')) label = 'Japanese (Original)';
+      else if (/english|\ben\b/i.test(label) || /eng/i.test(t.lang || '')) label = 'English (Dub)';
       const displayLabel = formatLabelWithTag(label, t.lang);
       const isSelected = anyEnabled ? t.enabled : (idx === 0);
       return `<option value="${t.index}" ${isSelected ? 'selected' : ''}>${escapeHtml(displayLabel)}</option>`;
@@ -891,9 +756,9 @@
     syncAudioTracksDropdown();
     const active = tracks[targetIdx];
     let label = active?.name || `Track ${targetIdx + 1}`;
-    if (/japanese|ja/i.test(label) || /jpn/i.test(active?.lang || '')) label = 'Japanese';
-    else if (/english|en/i.test(label) || /eng/i.test(active?.lang || '')) label = 'English';
-    else if (/hungarian|magyar|hun|hu/i.test(label) || /hun|hu/i.test(active?.lang || '')) label = 'Hungarian';
+    if (/japanese|\bja\b/i.test(label) || /jpn/i.test(active?.lang || '')) label = 'Japanese';
+    else if (/english|\ben\b/i.test(label) || /eng/i.test(active?.lang || '')) label = 'English';
+    else if (/hungarian|magyar|\bhun?\b/i.test(label) || /\bhun?\b/i.test(active?.lang || '')) label = 'Hungarian';
 
     if (isUserInitiated && active) {
       const detectedLang = detectLanguageCodeFromTrack(active);
@@ -1024,15 +889,28 @@
     }
   }
 
+  // Stale-result guards: every async step re-checks these after its await, so a slow probe or
+  // subtitle extraction for a previous file (or an older request) can never overwrite newer state.
+  let loadGeneration = 0;          // bumped by every loadMediaItem call
+  let streamStartGeneration = 0;   // bumped by every startFfmpegStreamPlayback call
+  let subtitleExtractRequestId = 0; // bumped by every embedded subtitle extraction
+
   async function selectEmbeddedSubtitleTrack(trackIdx, isUserInitiated = false, notify = true) {
     if (!state.currentItem || !state.currentItem.filePath || !api.extractEmbeddedSubtitle) return;
     const subTracks = state.probedSubtitleTracks || [];
     const track = subTracks[trackIdx];
     if (!track || track.isForced) return;
+    const requestItem = state.currentItem;
+    const requestGen = loadGeneration;
+    const requestId = ++subtitleExtractRequestId;
+    const isStale = () => state.currentItem !== requestItem
+      || requestGen !== loadGeneration
+      || requestId !== subtitleExtractRequestId;
 
     try {
       if (notify) showToast(`Loading ${track.name || 'embedded'} subtitle...`);
-      const res = await api.extractEmbeddedSubtitle(state.currentItem.filePath, track.index !== undefined ? track.index : trackIdx);
+      const res = await api.extractEmbeddedSubtitle(requestItem.filePath, track.index !== undefined ? track.index : trackIdx);
+      if (isStale()) return; // another file or a newer subtitle request took over meanwhile
       if (res && res.ok && res.content) {
         state.activeEmbeddedSubTrackIndex = trackIdx;
         state.subEnabled = true;
@@ -1062,6 +940,7 @@
         showToast('Failed to extract subtitle track');
       }
     } catch (err) {
+      if (isStale()) return;
       console.warn('Failed to extract subtitle track:', err);
       if (notify) showToast('Error extracting subtitle');
     }
@@ -1081,13 +960,10 @@
     if (!languagePreferenceAppliedAudio) {
       if (prefAudio !== 'none') {
         if (audioTracks.length > 0) {
-          let matchIdx = -1;
-          if (state.activeSessionAudioTrackName) {
-            matchIdx = audioTracks.findIndex((t) => t.name && t.name.toLowerCase() === state.activeSessionAudioTrackName.toLowerCase());
-          }
-          if (matchIdx < 0) {
-            matchIdx = audioTracks.findIndex((t) => matchesLanguage(t, prefAudio));
-          }
+          const matchIdx = TRACK_LANG.pickPreferredAudioIndex(audioTracks, {
+            sessionTrackName: state.activeSessionAudioTrackName,
+            preferredLang: prefAudio
+          });
           if (matchIdx >= 0) {
             languagePreferenceAppliedAudio = true;
             const currentActive = audioTracks.findIndex((t) => t.enabled);
@@ -1119,27 +995,17 @@
 
     if (!languagePreferenceAppliedSub) {
       // Check Fallback Subtitles: if Preferred Audio Language is missing, auto-enable subtitles in that language
-      let needsFallbackSub = false;
       const effectiveAudioTracks = (probe && Array.isArray(probe.audioTracks) && probe.audioTracks.length > 0)
         ? probe.audioTracks
         : audioTracks;
       const fallbackPrefLang = state.preferredAudioLang || 'en';
+      const needsFallbackSub = TRACK_LANG.needsFallbackSubtitles(effectiveAudioTracks, fallbackPrefLang, state.fallbackSubtitles);
 
-      if (state.fallbackSubtitles && fallbackPrefLang !== 'none' && effectiveAudioTracks.length > 0) {
-        const hasPreferredAudio = effectiveAudioTracks.some((t) => matchesLanguage(t, fallbackPrefLang));
-        if (!hasPreferredAudio) {
-          const hasKnownLanguage = effectiveAudioTracks.length > 1
-            || effectiveAudioTracks.some((t) => Boolean(detectLanguageCodeFromTrack(t)));
-          if (hasKnownLanguage) {
-            needsFallbackSub = true;
-          }
-        }
-      }
-
-      const baseWantSubtitles = (state.userExplicitSubState !== null)
-        ? Boolean(state.userExplicitSubState)
-        : Boolean(state.autoPlaySubtitles);
-      const wantSubtitles = baseWantSubtitles || needsFallbackSub;
+      const wantSubtitles = TRACK_LANG.wantsSubtitlesOnLoad({
+        userExplicitSubState: state.userExplicitSubState,
+        autoPlaySubtitles: state.autoPlaySubtitles,
+        needsFallback: needsFallbackSub
+      });
 
       if (!wantSubtitles) {
         languagePreferenceAppliedSub = true;
@@ -1163,18 +1029,7 @@
       // 2A. Embedded regular dialogue subtitle tracks (never auto-select Inserts/Forced tracks here)
       const dialogueTracks = filterDialogueSubtitleTracks(subTracks);
       if (dialogueTracks.length > 0 && state.currentItem.filePath && api.extractEmbeddedSubtitle) {
-        let matchSubIdx = -1;
-        if (targetSubLang && targetSubLang !== 'none') {
-          const match = dialogueTracks.find((s) => matchesLanguage(s, targetSubLang));
-          if (match) matchSubIdx = subTracks.indexOf(match);
-        }
-        if (matchSubIdx < 0) {
-          const matchEn = dialogueTracks.find((s) => matchesLanguage(s, 'en'));
-          if (matchEn) matchSubIdx = subTracks.indexOf(matchEn);
-        }
-        if (matchSubIdx < 0) {
-          matchSubIdx = subTracks.indexOf(dialogueTracks[0]);
-        }
+        const matchSubIdx = subTracks.indexOf(TRACK_LANG.pickDialogueSubtitleTrack(dialogueTracks, targetSubLang));
 
         if (matchSubIdx >= 0) {
           languagePreferenceAppliedSub = true;
@@ -1234,21 +1089,9 @@
 
   function getEffectiveForcedSubLanguage() {
     const audioTracks = getAudioTracksList();
-    const activeAudio = audioTracks.find((t) => t.enabled) || audioTracks[0];
-    let audioLang = '';
-    if (activeAudio) {
-      if (activeAudio.lang) audioLang = activeAudio.lang.toLowerCase();
-      else if (/english|eng|dub/i.test(activeAudio.name)) audioLang = 'eng';
-      else if (/japanese|jpn|orig/i.test(activeAudio.name)) audioLang = 'jpn';
-      else if (/german|ger|deu|deutsch/i.test(activeAudio.name)) audioLang = 'deu';
-      else if (/hungarian|hun|magyar/i.test(activeAudio.name)) audioLang = 'hun';
-    }
-    const normAudioLang = audioLang ? (normalizeLangCode(audioLang) || audioLang) : '';
+    const activeAudio = audioTracks.find((t) => t.enabled) || audioTracks[0] || null;
     const sessionSubLang = state.activeSessionSubLang || (state.preferredAudioLang !== 'none' ? state.preferredAudioLang : 'en');
-    if (normAudioLang && normAudioLang !== 'ja' && normAudioLang !== 'jpn') {
-      return normAudioLang;
-    }
-    return sessionSubLang || 'en';
+    return TRACK_LANG.resolveForcedSubtitleLanguage(activeAudio, sessionSubLang);
   }
 
   async function syncForcedSubtitlesInBackground(probe = null) {
@@ -1270,14 +1113,7 @@
       return;
     }
 
-    const preferredLang = getEffectiveForcedSubLanguage();
-    let chosen = forcedTracks.find((t) => matchesLanguage(t, preferredLang));
-    if (!chosen && preferredLang !== 'en') {
-      chosen = forcedTracks.find((t) => matchesLanguage(t, 'en'));
-    }
-    if (!chosen) {
-      chosen = forcedTracks[0];
-    }
+    const chosen = TRACK_LANG.pickForcedSubtitleTrack(forcedTracks, getEffectiveForcedSubLanguage());
 
     if (!chosen) {
       state.forcedSubCues = [];
@@ -1301,145 +1137,14 @@
   }
 
   // ==================== HOVER THUMBNAIL ENGINE (NATIVE + FFMPEG STREAM) ====================
-  const thumbVideo = document.createElement('video');
-  thumbVideo.muted = true;
-  thumbVideo.preload = 'auto';
-  thumbVideo.playsInline = true;
-  let thumbSeeking = false;
-  let pendingThumbTime = null;
-
-  const streamThumbImg = new Image();
-  streamThumbImg.crossOrigin = 'anonymous';
-  let streamThumbLoading = false;
-  let pendingStreamThumbSec = null;
-  let lastStreamThumbSec = -999;
-
-  const hoverCtx = el.hoverPreviewCanvas.getContext('2d');
-
-  thumbVideo.addEventListener('seeked', () => {
-    drawFittedSourceToHover(thumbVideo, thumbVideo.videoWidth, thumbVideo.videoHeight);
-    if (pendingThumbTime !== null && Math.abs(pendingThumbTime - thumbVideo.currentTime) > 0.15) {
-      const nextT = pendingThumbTime;
-      pendingThumbTime = null;
-      try {
-        thumbVideo.currentTime = nextT;
-      } catch {
-        thumbSeeking = false;
-      }
-    } else {
-      pendingThumbTime = null;
-      thumbSeeking = false;
-    }
+  // The preview logic lives in src/hover-thumbnail.js.
+  const hoverThumbs = HOVER_THUMBNAIL.createHoverThumbnailController({
+    canvas: el.hoverPreviewCanvas,
+    getCurrentItem: () => getCurrentItem(),
+    getSettings: () => ({ showHoverThumb: state.showHoverThumb, streamMode: state.streamMode }),
+    buildStreamThumbUrl: (item, sec) =>
+      `http://127.0.0.1:${state.aiPort}/api/thumb?path=${encodeURIComponent(item.filePath)}&t=${sec.toFixed(1)}&token=${encodeURIComponent(state.mediaToken || '')}`
   });
-
-  streamThumbImg.addEventListener('load', () => {
-    drawFittedSourceToHover(streamThumbImg, streamThumbImg.naturalWidth, streamThumbImg.naturalHeight);
-    if (pendingStreamThumbSec !== null && Math.abs(pendingStreamThumbSec - lastStreamThumbSec) >= 1.0) {
-      const nextSec = pendingStreamThumbSec;
-      pendingStreamThumbSec = null;
-      triggerStreamThumbFetch(nextSec);
-    } else {
-      pendingStreamThumbSec = null;
-      streamThumbLoading = false;
-    }
-  });
-
-  streamThumbImg.addEventListener('error', () => {
-    streamThumbLoading = false;
-    pendingStreamThumbSec = null;
-  });
-
-  function triggerStreamThumbFetch(sec) {
-    const item = getCurrentItem();
-    if (!item) return;
-    streamThumbLoading = true;
-    lastStreamThumbSec = sec;
-    streamThumbImg.src =
-      `http://127.0.0.1:${state.aiPort}/api/thumb?path=${encodeURIComponent(item.filePath)}&t=${sec.toFixed(1)}&token=${encodeURIComponent(state.mediaToken || '')}`;
-  }
-
-  let thumbDebounceTimer = null;
-
-  function cancelThumbDebounce() {
-    if (thumbDebounceTimer) {
-      clearTimeout(thumbDebounceTimer);
-      thumbDebounceTimer = null;
-    }
-  }
-
-  function requestThumbAt(seconds) {
-    const currentItem = getCurrentItem();
-    if (!currentItem || currentItem.isAudio || !state.showHoverThumb) {
-      cancelThumbDebounce();
-      drawPlaceholderThumb(currentItem?.isAudio ? 'AUDIO TRACK' : 'PREVIEW');
-      return;
-    }
-
-    cancelThumbDebounce();
-    thumbDebounceTimer = setTimeout(() => {
-      thumbDebounceTimer = null;
-      executeThumbRequestAt(seconds);
-    }, 90);
-  }
-
-  function executeThumbRequestAt(seconds) {
-    const currentItem = getCurrentItem();
-    if (!currentItem || currentItem.isAudio || !state.showHoverThumb) return;
-
-    if (state.streamMode) {
-      const rounded = Math.round(seconds * 2) / 2;
-      if (Math.abs(rounded - lastStreamThumbSec) < 0.5) return;
-      if (!streamThumbLoading) {
-        triggerStreamThumbFetch(rounded);
-      } else {
-        pendingStreamThumbSec = rounded;
-      }
-      return;
-    }
-
-    if (!thumbVideo.src || thumbVideo.readyState < 1) {
-      drawPlaceholderThumb('LOADING...');
-      return;
-    }
-    const clampedT = Math.max(0, Math.min(seconds, (thumbVideo.duration || seconds) - 0.05));
-    if (!thumbSeeking) {
-      thumbSeeking = true;
-      try {
-        thumbVideo.currentTime = clampedT;
-      } catch {
-        thumbSeeking = false;
-      }
-    } else {
-      pendingThumbTime = clampedT;
-    }
-  }
-
-  function drawFittedSourceToHover(source, sw, sh) {
-    const cw = el.hoverPreviewCanvas.width;
-    const ch = el.hoverPreviewCanvas.height;
-    hoverCtx.fillStyle = '#090909';
-    hoverCtx.fillRect(0, 0, cw, ch);
-    if (!sw || !sh) return;
-
-    const scale = Math.min(cw / sw, ch / sh);
-    const dw = sw * scale;
-    const dh = sh * scale;
-    const dx = (cw - dw) / 2;
-    const dy = (ch - dh) / 2;
-    hoverCtx.drawImage(source, dx, dy, dw, dh);
-  }
-
-  function drawPlaceholderThumb(label) {
-    const cw = el.hoverPreviewCanvas.width;
-    const ch = el.hoverPreviewCanvas.height;
-    hoverCtx.fillStyle = '#0D0D0D';
-    hoverCtx.fillRect(0, 0, cw, ch);
-    hoverCtx.fillStyle = '#555555';
-    hoverCtx.font = '600 11px Segoe UI, sans-serif';
-    hoverCtx.textAlign = 'center';
-    hoverCtx.textBaseline = 'middle';
-    hoverCtx.fillText(label, cw / 2, ch / 2);
-  }
 
   // ==================== UTILITIES ====================
   function formatTime(sec, forceHours = false) {
@@ -1578,67 +1283,7 @@
       localStorage.removeItem(STORAGE_KEY);
       return;
     }
-    const curTime = getCurrentTime();
-    const curFolder = state.libraryFolder || state.savedLastFolder || null;
-    const curItem = state.currentItem || state.savedLastItem || null;
-    const curQueue = state.queue && state.queue.length > 0 ? state.queue : (state.savedLastQueue || null);
-
-    const data = {
-      volume: state.volume,
-      themeMode: state.themeMode,
-      accentKey: state.accentKey,
-      customAccentHex: state.customAccentHex,
-      showHoverThumb: state.showHoverThumb,
-      autoHideFs: state.autoHideFs,
-      autoLoadFolder: state.autoLoadFolder,
-      autoLoadSub: state.autoLoadSub,
-      autoPlaySubtitles: state.autoPlaySubtitles,
-      preferredAudioLang: state.preferredAudioLang,
-      fallbackSubtitles: state.fallbackSubtitles,
-      rememberState: state.rememberState,
-      resumeLastVideo: state.resumeLastVideo,
-      autoPauseOnMinimize: state.autoPauseOnMinimize,
-      subTimelineBlocks: state.subTimelineBlocks,
-      subSizePx: state.subSizePx,
-      subEnabled: state.subEnabled,
-      showForcedSubtitles: state.settings?.showForcedSubtitles !== false,
-      subFont: state.subFont,
-      subColor: state.subColor,
-      subBgStyle: state.subBgStyle,
-      eqPreset: state.eqPreset,
-      visualizerEnabled: state.visualizerEnabled,
-      visualizerStyle: state.visualizerStyle,
-      showRemainingTime: state.showRemainingTime,
-      sidebarShortcuts: state.sidebarShortcuts,
-      sidebarTab: state.sidebarTab,
-      dismissShortcutPrompt: state.dismissShortcutPrompt,
-      ignoredUpdateVersion: state.ignoredUpdateVersion,
-      keybindings: state.keybindings,
-      hotkeySettings: state.hotkeySettings,
-      repeatMode: state.repeatMode,
-      loop: state.loop,
-      shuffle: state.shuffle,
-      nightMode: state.nightMode,
-      audioDelayMs: state.audioDelayMs,
-      history: sanitizeHistoryForStorage(state.history, 100),
-      seekbarThumbStyle: state.seekbarThumbStyle,
-      ghostOpacity: state.ghostOpacity,
-      bottomBarIcons: state.bottomBarIcons,
-      speedChipsVisible: state.speedChipsVisible,
-      skipMode: state.skipMode,
-      aniSkipEnabled: state.aniSkipEnabled,
-      watchedQueuePaths: state.queue && state.queue.length > 0 ? (state.watchedQueuePaths || []) : (state.savedLastQueueWatched || []),
-      videoFit: state.videoFit,
-      brightness: state.brightness,
-      contrast: state.contrast,
-      saturation: state.saturation,
-      alwaysOnTop: state.alwaysOnTop,
-      lastMediaItem: sanitizeMediaItemForStorage(curItem),
-      lastFolder: sanitizeFolderForStorage(curFolder),
-      lastPositionSec: curTime > 3 ? curTime : (state.savedLastPosition || 0),
-      lastQueue: sanitizeQueueForStorage(curQueue, 200),
-      lastQueueIndex: state.queue && state.queue.length > 0 ? state.queueIndex : (state.savedLastQueueIndex ?? -1)
-    };
+    const data = PREFS.serializePreferences(state, { currentTime: getCurrentTime(), helpers: PREF_HELPERS });
     try {
       localStorage.setItem(STORAGE_KEY, JSON.stringify(data));
     } catch (err) {
@@ -1648,118 +1293,16 @@
 
   function loadPreferences() {
     try {
-      const raw = localStorage.getItem(STORAGE_KEY) || localStorage.getItem('vlcopycat_prefs_v1');
+      const raw = localStorage.getItem(STORAGE_KEY) || localStorage.getItem(PREFS.LEGACY_STORAGE_KEY);
       if (!raw) return;
-      const d = JSON.parse(raw);
-      if (typeof d.volume === 'number') state.volume = d.volume;
-      if (d.themeMode === 'light' || d.themeMode === 'dark') {
-        state.themeMode = d.themeMode;
-      } else {
-        state.themeMode = 'dark';
-      }
-      applyThemeMode(state.themeMode, false);
-      if (typeof d.showHoverThumb === 'boolean') state.showHoverThumb = d.showHoverThumb;
-      if (typeof d.autoHideFs === 'boolean') state.autoHideFs = d.autoHideFs;
-      if (typeof d.dismissShortcutPrompt === 'boolean') state.dismissShortcutPrompt = d.dismissShortcutPrompt;
-      if (typeof d.ignoredUpdateVersion === 'string') state.ignoredUpdateVersion = d.ignoredUpdateVersion;
-      if (typeof d.autoLoadFolder === 'boolean') state.autoLoadFolder = d.autoLoadFolder;
-      if (typeof d.autoLoadSub === 'boolean') state.autoLoadSub = d.autoLoadSub;
-      if (typeof d.autoPlaySubtitles === 'boolean') state.autoPlaySubtitles = d.autoPlaySubtitles;
-      if (typeof d.preferredAudioLang === 'string') state.preferredAudioLang = d.preferredAudioLang;
-      if (typeof d.fallbackSubtitles === 'boolean') state.fallbackSubtitles = d.fallbackSubtitles;
-      if (typeof d.rememberState === 'boolean') state.rememberState = d.rememberState;
-      if (typeof d.resumeLastVideo === 'boolean') state.resumeLastVideo = d.resumeLastVideo;
-      if (typeof d.autoPauseOnMinimize === 'boolean') state.autoPauseOnMinimize = d.autoPauseOnMinimize;
-      if (typeof d.subTimelineBlocks === 'boolean') state.subTimelineBlocks = d.subTimelineBlocks;
-      if (typeof d.subSizePx === 'number') state.subSizePx = d.subSizePx;
-      if (typeof d.subEnabled === 'boolean') state.subEnabled = d.subEnabled;
-      if (typeof d.showForcedSubtitles === 'boolean') {
-        if (!state.settings) state.settings = {};
-        state.settings.showForcedSubtitles = d.showForcedSubtitles;
-      }
-      if (typeof d.visualizerEnabled === 'boolean') state.visualizerEnabled = d.visualizerEnabled;
-      if (typeof d.alwaysOnTop === 'boolean') state.alwaysOnTop = d.alwaysOnTop;
-      if (typeof d.videoFit === 'string') state.videoFit = d.videoFit;
-      if (typeof d.brightness === 'number') state.brightness = d.brightness;
-      if (typeof d.contrast === 'number') state.contrast = d.contrast;
-      if (typeof d.saturation === 'number') state.saturation = d.saturation;
-      if (typeof d.eqPreset === 'string') state.eqPreset = d.eqPreset;
-      if (typeof d.showRemainingTime === 'boolean') state.showRemainingTime = d.showRemainingTime;
-      if (Array.isArray(d.sidebarShortcuts)) state.sidebarShortcuts = d.sidebarShortcuts;
-      // Default sidebar tab is always 'library' ("Folder Library") on startup
-      state.sidebarTab = 'library';
-      if (['off', 'all', 'one'].includes(d.repeatMode)) state.repeatMode = d.repeatMode;
-      if (typeof d.loop === 'boolean') state.loop = d.loop;
-      if (typeof d.shuffle === 'boolean') state.shuffle = d.shuffle;
-      if (typeof d.nightMode === 'boolean') state.nightMode = d.nightMode;
-      if (typeof d.audioDelayMs === 'number') state.audioDelayMs = d.audioDelayMs;
-      if (Array.isArray(d.history)) state.history = sanitizeHistoryForStorage(d.history, 100);
-      if (['cone', 'paw', 'pill'].includes(d.seekbarThumbStyle)) {
-        state.seekbarThumbStyle = d.seekbarThumbStyle;
-      } else {
-        state.seekbarThumbStyle = 'pill';
-      }
-      if (['bars', 'waveform', 'aura'].includes(d.visualizerStyle)) state.visualizerStyle = d.visualizerStyle;
-      if (typeof d.ghostOpacity === 'number') state.ghostOpacity = d.ghostOpacity;
-      if (d.bottomBarIcons && typeof d.bottomBarIcons === 'object') {
-        state.bottomBarIcons = { ...state.bottomBarIcons, ...d.bottomBarIcons };
-      }
-      if (typeof d.subFont === 'string') state.subFont = d.subFont;
-      if (typeof d.subColor === 'string') state.subColor = d.subColor;
-      if (['shadow', 'box-translucent', 'box-solid'].includes(d.subBgStyle)) state.subBgStyle = d.subBgStyle;
-      if (Array.isArray(d.speedChipsVisible)) state.speedChipsVisible = d.speedChipsVisible;
-      if (['prompt', 'never', 'skip_ending', 'skip_all'].includes(d.skipMode)) {
-        state.skipMode = d.skipMode;
-      } else {
-        state.skipMode = 'prompt';
-      }
-      if (typeof d.aniSkipEnabled === 'boolean') {
-        state.aniSkipEnabled = d.aniSkipEnabled;
-      } else {
-        state.aniSkipEnabled = false;
-      }
-      state.watchedQueuePaths = [];
-      if (Array.isArray(d.watchedQueuePaths)) {
-        state.savedLastQueueWatched = d.watchedQueuePaths.slice(0, 300);
-      }
-
-      // Playback speed always reverts to standard 1.0 after closing the app
-      state.speed = 1.0;
-
-      if (d.hotkeySettings && typeof d.hotkeySettings === 'object') {
-        state.hotkeySettings = {
-          volumeStep: typeof d.hotkeySettings.volumeStep === 'number' ? d.hotkeySettings.volumeStep : DEFAULT_HOTKEY_SETTINGS.volumeStep,
-          seekSmallSec: typeof d.hotkeySettings.seekSmallSec === 'number' ? d.hotkeySettings.seekSmallSec : DEFAULT_HOTKEY_SETTINGS.seekSmallSec,
-          seekLargeSec: typeof d.hotkeySettings.seekLargeSec === 'number' ? d.hotkeySettings.seekLargeSec : DEFAULT_HOTKEY_SETTINGS.seekLargeSec,
-          speedStep: typeof d.hotkeySettings.speedStep === 'number' ? d.hotkeySettings.speedStep : DEFAULT_HOTKEY_SETTINGS.speedStep
-        };
-      } else {
-        state.hotkeySettings = { ...DEFAULT_HOTKEY_SETTINGS };
-      }
-
-      if (d.keybindings && typeof d.keybindings === 'object') {
-        state.keybindings = { ...cloneDefaultKeybindings(), ...d.keybindings };
-      } else {
-        state.keybindings = cloneDefaultKeybindings();
-      }
-
-      if (d.rememberState) {
-        if (d.lastMediaItem) state.savedLastItem = sanitizeMediaItemForStorage(d.lastMediaItem);
-        if (d.lastFolder && d.lastFolder.folderPath) {
-          state.savedLastFolder = sanitizeFolderForStorage(d.lastFolder);
-        }
-        if (typeof d.lastPositionSec === 'number') state.savedLastPosition = d.lastPositionSec;
-        if (Array.isArray(d.lastQueue) && d.lastQueue.length > 0) {
-          state.savedLastQueue = sanitizeQueueForStorage(d.lastQueue, 200);
-          state.savedLastQueueIndex = typeof d.lastQueueIndex === 'number' ? d.lastQueueIndex : -1;
-        }
-      }
-
-      if (d.accentKey === 'custom' && d.customAccentHex) {
-        applyAccent(d.customAccentHex, false);
-      } else if (d.accentKey && ACCENT_PRESETS[d.accentKey]) {
-        applyAccent(d.accentKey, false);
-      }
+      const { themeMode, accent } = PREFS.applyStoredPreferences(state, JSON.parse(raw), {
+        helpers: PREF_HELPERS,
+        defaultHotkeySettings: DEFAULT_HOTKEY_SETTINGS,
+        defaultKeybindings: cloneDefaultKeybindings,
+        accentPresets: ACCENT_PRESETS
+      });
+      applyThemeMode(themeMode, false);
+      if (accent) applyAccent(accent, false);
     } catch (err) {
       console.warn('[CopyCat] Could not load saved preferences, using defaults:', err && err.message);
     }
@@ -2051,35 +1594,27 @@
 
   async function startFfmpegStreamPlayback(item, startSec = 0, autoPlay = true, forceTranscode = false) {
     const isNet = Boolean(item.isNetworkStream || /^https?:\/\//i.test(item.filePath || ''));
+    const startLoadGen = loadGeneration;
+    const startStreamGen = ++streamStartGeneration;
     const probe = (isNet || !api || !api.probeMedia) ? null : await api.probeMedia(item.filePath);
+    // While probing, the user may have opened another file or a newer stream start (seek,
+    // fallback) may have begun: applying this result would mix the old file into the new one.
+    if (startLoadGen !== loadGeneration || startStreamGen !== streamStartGeneration || state.currentItem !== item) {
+      return;
+    }
     state.streamMode = true;
     state.streamOffset = startSec;
     state.streamDuration = probe?.duration || item.duration || 0;
     state.streamVideoCodec = probe?.videoCodec || item.videoCodec || (isNet ? 'h264' : '');
     state.streamForceTranscode = forceTranscode;
-    state.currentChapters = probe?.chapters || [];
-    state.chaptersSource = state.currentChapters.length > 0 ? 'embedded' : 'none';
-    state.currentSegments = classifySegments(state.currentChapters, state.streamDuration, item);
-    lastStreamThumbSec = -999;
+    applyEmbeddedChapters(probe?.chapters, state.streamDuration, item);
+    hoverThumbs.resetStreamPosition();
 
     if (probe) {
-      state.currentMediaProbe = probe;
-      if (state.sidebarTab === 'details') {
-        renderVideoDetailsView();
-      }
-      if (Array.isArray(probe.audioTracks) && probe.audioTracks.length > 0) {
-        state.probedAudioTracks = probe.audioTracks;
-        syncAudioTracksDropdown();
-      }
-      if (Array.isArray(probe.subtitleTracks)) {
-        state.probedSubtitleTracks = probe.subtitleTracks;
-        syncSubtitleTracksDropdown();
-      }
-      applyLanguagePreferencesOnLoad(probe);
-      syncForcedSubtitlesInBackground(probe);
+      applyProbeTracks(probe);
     }
 
-    thumbVideo.removeAttribute('src');
+    hoverThumbs.setVideoSource(null);
     el.video.crossOrigin = 'anonymous';
     el.video.loop = false; // Handled manually on 'ended' so loop starts at 0:00
     el.video.src = buildStreamUrl(item.filePath, startSec, item.audioStreamUrl || '');
@@ -2217,6 +1752,7 @@
   }
 
   async function resetPlayerToIdle() {
+    const resetGen = ++loadGeneration; // discards any probe/stream start still in flight
     stopHold2x();
     hideResumePrompt();
     hideQueuePrompt();
@@ -2234,8 +1770,9 @@
     if (api && api.stopStream) {
       try { await api.stopStream(); } catch {}
     }
+    if (resetGen !== loadGeneration) return; // a file was opened while the stream stopped
     el.video.removeAttribute('src');
-    thumbVideo.removeAttribute('src');
+    hoverThumbs.setVideoSource(null);
     el.video.classList.remove('loaded');
     el.emptyState.classList.remove('hidden');
     state.currentItem = null;
@@ -2275,6 +1812,7 @@
     { autoPlay = true, source = 'single', folderList = null, folderIdx = -1, queueIdx = -1 } = {}
   ) {
     if (!item) return;
+    const thisLoadGen = ++loadGeneration;
 
     stopHold2x();
     hideResumePrompt();
@@ -2292,6 +1830,7 @@
     if (api && api.stopStream) {
       try { await api.stopStream(); } catch {}
     }
+    if (thisLoadGen !== loadGeneration) return; // a newer load started while the stream stopped
 
     state.currentItem = item;
     state.playbackSource = source;
@@ -2323,7 +1862,7 @@
     state.streamForceTranscode = false;
     state.fallbackAttempted = false;
     state.scrubPreviewTime = null;
-    lastStreamThumbSec = -999;
+    hoverThumbs.resetStreamPosition();
 
     state.upNextDismissed = false;
     state.lastSkippedSegmentId = null;
@@ -2378,6 +1917,7 @@
     // Auto-load matching local subtitle if enabled
     if (state.autoLoadSub && item.autoSubPath && api && api.readSubtitle) {
       const subData = await api.readSubtitle(item.autoSubPath);
+      if (thisLoadGen !== loadGeneration) return; // a newer load took over while reading
       if (subData) loadSubtitleData(subData, false, false);
     }
 
@@ -2406,7 +1946,7 @@
 
     // 1. Native Hardware-Accelerated HLS.js MSE Engine for instant .m3u8 playback & zero-latency seeking
     if (item.isHls && typeof Hls !== 'undefined' && Hls.isSupported()) {
-      thumbVideo.removeAttribute('src');
+      hoverThumbs.setVideoSource(null);
       el.video.removeAttribute('crossorigin');
       el.video.playbackRate = state.speed;
       updateBottomSpeedBadge();
@@ -2497,9 +2037,9 @@
     el.video.loop = state.loop;
 
     if (!item.isAudio) {
-      thumbVideo.src = item.fileUrl;
+      hoverThumbs.setVideoSource(item.fileUrl);
     } else {
-      thumbVideo.removeAttribute('src');
+      hoverThumbs.setVideoSource(null);
     }
 
     if (autoPlay) {
@@ -2513,26 +2053,12 @@
     // Fetch chapters and detect segments via FFprobe asynchronously for local files
     if (!item.isAudio && !item.isNetworkStream && api && api.probeMedia && item.filePath) {
       api.probeMedia(item.filePath).then((probe) => {
-        if (probe && probe.ok && state.currentItem === item) {
-          state.currentChapters = probe.chapters || [];
-          state.chaptersSource = state.currentChapters.length > 0 ? 'embedded' : 'none';
-          state.currentSegments = classifySegments(state.currentChapters, probe.duration || getDuration(), item);
+        // Same stale-result guard as the stream path: a newer load must not get this file's tracks.
+        if (probe && probe.ok && state.currentItem === item && thisLoadGen === loadGeneration) {
+          applyEmbeddedChapters(probe.chapters, probe.duration || getDuration(), item);
           renderChapterMarkersOnSeekbar();
           updateTimelineUI();
-          if (Array.isArray(probe.audioTracks) && probe.audioTracks.length > 0) {
-            state.probedAudioTracks = probe.audioTracks;
-            syncAudioTracksDropdown();
-          }
-          if (Array.isArray(probe.subtitleTracks)) {
-            state.probedSubtitleTracks = probe.subtitleTracks;
-            syncSubtitleTracksDropdown();
-          }
-          state.currentMediaProbe = probe;
-          if (state.sidebarTab === 'details') {
-            renderVideoDetailsView();
-          }
-          applyLanguagePreferencesOnLoad(probe);
-          syncForcedSubtitlesInBackground(probe);
+          applyProbeTracks(probe);
 
           // If no embedded chapters and AniSkip fallback is enabled, query AniList/AniSkip in the background
           if (state.currentChapters.length === 0) {
@@ -2541,6 +2067,35 @@
         }
       }).catch(() => {});
     }
+  }
+
+  /** Use the container's own chapters (or none) and derive the skip segments from them. */
+  function applyEmbeddedChapters(chapters, duration, item) {
+    state.currentChapters = Array.isArray(chapters) ? chapters : [];
+    state.chaptersSource = state.currentChapters.length > 0 ? 'embedded' : 'none';
+    state.currentSegments = classifySegments(state.currentChapters, duration, item);
+  }
+
+  /**
+   * Apply an FFprobe result for the current file: details panel, audio/subtitle dropdowns,
+   * language preferences and Inserts/Forced subtitles. Shared by direct playback and FFmpeg
+   * stream playback; callers check first that the result still belongs to the current load.
+   */
+  function applyProbeTracks(probe) {
+    state.currentMediaProbe = probe;
+    if (state.sidebarTab === 'details') {
+      renderVideoDetailsView();
+    }
+    if (Array.isArray(probe.audioTracks) && probe.audioTracks.length > 0) {
+      state.probedAudioTracks = probe.audioTracks;
+      syncAudioTracksDropdown();
+    }
+    if (Array.isArray(probe.subtitleTracks)) {
+      state.probedSubtitleTracks = probe.subtitleTracks;
+      syncSubtitleTracksDropdown();
+    }
+    applyLanguagePreferencesOnLoad(probe);
+    syncForcedSubtitlesInBackground(probe);
   }
 
   function maybeResolveAniSkipChapters(item, duration) {
@@ -5959,7 +5514,7 @@
       el.seekHoverCard.classList.add('visible');
 
       if (state.showHoverThumb) {
-        requestThumbAt(hoverSec);
+        hoverThumbs.requestAt(hoverSec);
       }
     };
 
@@ -6002,17 +5557,9 @@
     });
 
     el.seekbarTrack.addEventListener('pointerleave', () => {
-      cancelThumbDebounce();
+      hoverThumbs.cancelPending();
       if (!isScrubbing) el.seekHoverCard.classList.remove('visible');
     });
-
-    // Mini subtitle sync buttons next to seekbar
-    const adjustSubOffset = (deltaMs) => {
-      state.subOffsetMs += deltaMs;
-      renderSubtitleBlocksOnSeekbar();
-      updateActiveSubtitleCue();
-      showToast(`Subtitle Sync: ${state.subOffsetMs >= 0 ? '+' : ''}${state.subOffsetMs} ms`);
-    };
 
     // 11. Horizontal Cone Volume Slider Dragging
     let isDraggingVol = false;
@@ -7061,8 +6608,8 @@ Invoke-RestMethod -Uri "http://127.0.0.1:4500/api/control" -Method Post -Content
       if (hasAudioChoices) {
         audioOptsHtml = probe.audioTracks.map((a) => {
           let label = a.name;
-          const isTrackEng = /english|en/i.test(label) || /eng/i.test(a.lang || '');
-          const isTrackJpn = /japanese|ja/i.test(label) || /jpn/i.test(a.lang || '');
+          const isTrackEng = /english|\ben\b/i.test(label) || /eng/i.test(a.lang || '');
+          const isTrackJpn = /japanese|\bja\b/i.test(label) || /jpn/i.test(a.lang || '');
           if (isTrackJpn) label = 'Japanese (Original)';
           else if (isTrackEng) label = 'English (Dub)';
           else label = label.replace(/\s*\([^)]*\)/g, '').trim() || label;
@@ -7072,8 +6619,8 @@ Invoke-RestMethod -Uri "http://127.0.0.1:4500/api/control" -Method Post -Content
         }).join('');
       } else if (Array.isArray(probe.audioTracks) && probe.audioTracks.length === 1) {
         let singleLabel = probe.audioTracks[0].name || '';
-        if (/japanese|ja/i.test(singleLabel) || /jpn/i.test(probe.audioTracks[0].lang || '')) singleLabel = 'Japanese (Original)';
-        else if (/english|en/i.test(singleLabel) || /eng/i.test(probe.audioTracks[0].lang || '')) singleLabel = 'English (Dub)';
+        if (/japanese|\bja\b/i.test(singleLabel) || /jpn/i.test(probe.audioTracks[0].lang || '')) singleLabel = 'Japanese (Original)';
+        else if (/english|\ben\b/i.test(singleLabel) || /eng/i.test(probe.audioTracks[0].lang || '')) singleLabel = 'English (Dub)';
         else singleLabel = singleLabel.replace(/\s*\([^)]*\)/g, '').trim() || 'Default Audio';
         audioOptsHtml = `<option value="${escapeHtml(probe.audioTracks[0].url || '')}" selected style="background:#181818;color:#fff;">${escapeHtml(singleLabel)}</option>`;
       } else {
@@ -7092,9 +6639,9 @@ Invoke-RestMethod -Uri "http://127.0.0.1:4500/api/control" -Method Post -Content
         if (probe.subtitles.length > 1) {
           subOptsHtml += probe.subtitles.map((s, idx) => {
             let label = s.label || s.name || s.lang || `Track ${idx + 1}`;
-            if (/english|en/i.test(label) || /eng/i.test(s.lang || '')) label = 'English';
-            else if (/japanese|ja/i.test(label) || /jpn/i.test(s.lang || '')) label = 'Japanese';
-            else if (/german|deutsch|de/i.test(label) || /ger|deu/i.test(s.lang || '')) label = 'German';
+            if (/english|\ben\b/i.test(label) || /eng/i.test(s.lang || '')) label = 'English';
+            else if (/japanese|\bja\b/i.test(label) || /jpn/i.test(s.lang || '')) label = 'Japanese';
+            else if (/german|deutsch|\bde\b/i.test(label) || /^(?:ger|deu)\b/i.test(s.lang || '')) label = 'German';
             const val = s.url || s.label || String(idx);
             return `<option value="${escapeHtml(val)}" style="background:#181818;color:#fff;">${escapeHtml(label)}</option>`;
           }).join('');
@@ -7102,9 +6649,9 @@ Invoke-RestMethod -Uri "http://127.0.0.1:4500/api/control" -Method Post -Content
         } else {
           const s = probe.subtitles[0];
           let label = s.label || s.name || s.lang || 'Subtitle';
-          if (/english|en/i.test(label) || /eng/i.test(s.lang || '')) label = 'English';
-          else if (/japanese|ja/i.test(label) || /jpn/i.test(s.lang || '')) label = 'Japanese';
-          else if (/german|deutsch|de/i.test(label) || /ger|deu/i.test(s.lang || '')) label = 'German';
+          if (/english|\ben\b/i.test(label) || /eng/i.test(s.lang || '')) label = 'English';
+          else if (/japanese|\bja\b/i.test(label) || /jpn/i.test(s.lang || '')) label = 'Japanese';
+          else if (/german|deutsch|\bde\b/i.test(label) || /^(?:ger|deu)\b/i.test(s.lang || '')) label = 'German';
           subOptsHtml += `<option value="${escapeHtml(s.url || '0')}" selected style="background:#181818;color:var(--accent);font-weight:600;">${escapeHtml(label)}</option>`;
           subOptsHtml += `<option value="__NONE__" style="background:#181818;color:#aaa;">No Subtitles (Skip)</option>`;
         }
@@ -7190,7 +6737,7 @@ Invoke-RestMethod -Uri "http://127.0.0.1:4500/api/control" -Method Post -Content
         lastProbedData = probe;
         if (el.streamProbeResult) {
           el.streamProbeResult.style.display = 'block';
-          const durInfo = probe.durationFormatted ? ` • Duration: <strong style="color:var(--text-primary);">${probe.durationFormatted}</strong>` : '';
+          const durInfo = probe.durationFormatted ? ` • Duration: <strong style="color:var(--text-primary);">${escapeHtml(probe.durationFormatted)}</strong>` : '';
           const selectorsHtml = buildProbeTrackSelectorsHtml(probe);
           if (probe.autoExtracted) {
             el.streamProbeResult.innerHTML = `
@@ -7200,7 +6747,7 @@ Invoke-RestMethod -Uri "http://127.0.0.1:4500/api/control" -Method Post -Content
               </div>
               <div style="font-size:12px;color:var(--text-primary);font-weight:600;margin-bottom:3px;">${escapeHtml(probe.title)}</div>
               <div style="font-size:11.5px;color:var(--text-muted);">
-                Format: <strong style="color:var(--text-primary);">${probe.format}</strong>${durInfo} • 
+                Format: <strong style="color:var(--text-primary);">${escapeHtml(probe.format)}</strong>${durInfo} • 
                 Ready to <strong style="color:var(--accent);">Play</strong>
               </div>
               ${selectorsHtml}
@@ -7222,8 +6769,8 @@ Invoke-RestMethod -Uri "http://127.0.0.1:4500/api/control" -Method Post -Content
             el.streamProbeResult.innerHTML = `
               <div style="font-weight:600;color:var(--accent);margin-bottom:2px;">${escapeHtml(probe.title)}</div>
               <div style="font-size:11.5px;color:var(--text-muted);">
-                Format: <strong style="color:var(--text-primary);">${probe.format}</strong>${durInfo} • 
-                Size: <strong style="color:var(--text-primary);">${probe.sizeFormatted}</strong> • 
+                Format: <strong style="color:var(--text-primary);">${escapeHtml(probe.format)}</strong>${durInfo} • 
+                Size: <strong style="color:var(--text-primary);">${escapeHtml(probe.sizeFormatted)}</strong> • 
                 Type: <code>${probe.isHls ? 'HLS Playlist (.m3u8)' : (probe.isDash ? 'DASH (.mpd)' : 'Direct Video')}</code>
               </div>
               ${selectorsHtml}

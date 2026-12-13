@@ -1,4 +1,4 @@
-// src/subtitle-engine.js
+// src/renderer/subtitle-engine.js
 // Subtitle Parser, Language Detection, Cue Locator & Overlay Engine for CopyCat Media Player
 // Universal Module Definition: Runs in Browser / Electron Renderer and Node.js Test Runner
 

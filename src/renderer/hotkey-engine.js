@@ -1,4 +1,4 @@
-// src/hotkey-engine.js
+// src/renderer/hotkey-engine.js
 // Keyboard Shortcuts, Action Definitions, Tuning Settings & Keybinding Configurator for CopyCat Media Player
 // Universal Module Definition: Runs in Browser / Electron Renderer and Node.js Test Runner
 

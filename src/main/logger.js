@@ -7,6 +7,38 @@ const path = require('path');
 let cachedLogPath = null;
 let logStream = null;
 
+// The log file used to grow forever. At startup a file over MAX_LOG_FILE_BYTES is moved to
+// copycat.log.1 (replacing the previous one), and one session writes at most
+// MAX_SESSION_LOG_BYTES, so disk use stays bounded even if something logs in a loop.
+const MAX_LOG_FILE_BYTES = 5 * 1024 * 1024;
+const MAX_SESSION_LOG_BYTES = 20 * 1024 * 1024;
+let sessionBytesWritten = 0;
+let sessionCapReached = false;
+let rotationChecked = false;
+
+function rotateLogFileIfLarge(filePath, maxBytes = MAX_LOG_FILE_BYTES) {
+  try {
+    if (fs.statSync(filePath).size > maxBytes) {
+      fs.renameSync(filePath, `${filePath}.1`);
+      return true;
+    }
+  } catch {
+    // Missing file or locked: nothing to rotate
+  }
+  return false;
+}
+
+/** Serialize log metadata; Error objects would otherwise become "{}". */
+function formatMeta(meta) {
+  if (meta === undefined || meta === null) return '';
+  if (meta instanceof Error) return ` ${meta.stack || meta.message}`;
+  if (Array.isArray(meta)) return ` ${meta.map((m) => (m instanceof Error ? (m.stack || m.message) : (typeof m === 'object' ? JSON.stringify(m) : String(m)))).join(' ')}`;
+  if (typeof meta === 'object') {
+    try { return ` ${JSON.stringify(meta)}`; } catch { return ' [unserializable]'; }
+  }
+  return ` ${meta}`;
+}
+
 function getLogFilePath() {
   if (!cachedLogPath) {
     if (process.env.COPYCAT_TEST_SUITE === '1' || process.env.NODE_ENV === 'test') {
@@ -28,6 +60,10 @@ function getLogFilePath() {
 function getLogStream() {
   if (!logStream) {
     try {
+      if (!rotationChecked) {
+        rotationChecked = true;
+        rotateLogFileIfLarge(getLogFilePath());
+      }
       logStream = fs.createWriteStream(getLogFilePath(), { flags: 'a', encoding: 'utf8' });
       logStream.on('error', () => { logStream = null; });
     } catch {}
@@ -47,11 +83,14 @@ class Logger {
 
   static writeToFile(level, scope, message, meta) {
     try {
+      if (sessionCapReached) return;
       const stamp = new Date().toISOString();
-      const metaStr = meta !== undefined && meta !== null
-        ? (typeof meta === 'object' ? ` ${JSON.stringify(meta)}` : ` ${meta}`)
-        : '';
-      const line = `[${stamp}] [${level.toUpperCase()}] [${scope}] ${message}${metaStr}\n`;
+      let line = `[${stamp}] [${level.toUpperCase()}] [${scope}] ${message}${formatMeta(meta)}\n`;
+      sessionBytesWritten += Buffer.byteLength(line);
+      if (sessionBytesWritten > MAX_SESSION_LOG_BYTES) {
+        sessionCapReached = true;
+        line = `[${stamp}] [WARN] [Logger] Log limit for this session reached; further lines are not written to the file.\n`;
+      }
       const stream = getLogStream();
       if (stream && stream.writable) {
         stream.write(line);
@@ -121,6 +160,8 @@ const defaultLogger = new Logger('Main');
 
 module.exports = {
   Logger,
+  rotateLogFileIfLarge,
+  formatMeta,
   logger: defaultLogger,
   createLogger: (scope) => new Logger(scope)
 };

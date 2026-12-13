@@ -9,6 +9,40 @@ const { getMediaToken } = require('./media-token');
 
 const logger = createLogger('IPC');
 
+// The only page allowed to use the IPC bridge: the app's own top-level index.html.
+const APP_PAGE_URL = require('url').pathToFileURL(path.join(__dirname, '..', 'renderer', 'index.html')).href.toLowerCase();
+
+/**
+ * True when the message comes from the app's own page in the top frame. If the window were
+ * ever navigated elsewhere (or a frame embedded), that content must not reach folder listings,
+ * the media token, shell access or the updater.
+ */
+function isTrustedSender(evt) {
+  const frame = evt && evt.senderFrame;
+  if (!frame || typeof frame.url !== 'string') return false;
+  if (frame.parent) return false; // sub-frames never get the bridge
+  const url = frame.url.split('#')[0].split('?')[0].toLowerCase();
+  return url === APP_PAGE_URL;
+}
+
+/**
+ * Inputs handed to ffprobe/ffmpeg: real local media files outside sensitive folders, or plain
+ * http(s) URLs. Anything else (ffmpeg protocols such as concat:, subfile:, pipe:, file: or data:)
+ * is refused.
+ */
+function isAllowedMediaToolInput(p) {
+  if (!isValidPathString(p)) return false;
+  if (/^https?:\/\//i.test(p)) return true;
+  if (/^[a-z][a-z0-9+.-]+:(?![\\/])/i.test(p)) return false; // a scheme/protocol prefix (but not "C:\")
+  const { isAllowedLocalMediaPath } = require('./stream-manager');
+  return isAllowedLocalMediaPath(p);
+}
+
+function isSafeSubtitleFile(p) {
+  const { SUB_EXTENSIONS, isSensitivePath } = require('./media-resolver');
+  return isValidPathString(p) && SUB_EXTENSIONS.includes(path.extname(p).toLowerCase()) && !isSensitivePath(p);
+}
+
 /**
  * Defensive path validation helpers
  */
@@ -243,7 +277,7 @@ const IPC_HANDLERS = {
   'media:probe': {
     type: 'handle',
     description: 'Probe media file with ffprobe',
-    validate: (filePath) => isValidPathString(filePath),
+    validate: (filePath) => isAllowedMediaToolInput(filePath),
     handler: async ({ media }, _evt, filePath) => {
       return media.probe(filePath);
     }
@@ -254,7 +288,7 @@ const IPC_HANDLERS = {
     description: 'Query AniList & AniSkip asynchronously for anime chapters without blocking media probe',
     handler: async ({ media }, _evt, payload) => {
       const { filePath, duration } = (typeof payload === 'object' && payload !== null) ? payload : { filePath: payload, duration: 0 };
-      if (!filePath || !media?.resolveAnimeChapters) {
+      if (!filePath || !media?.resolveAnimeChapters || !isAllowedMediaToolInput(filePath)) {
         return [];
       }
       return media.resolveAnimeChapters(filePath, duration || 0);
@@ -266,10 +300,12 @@ const IPC_HANDLERS = {
     description: 'Extract embedded subtitle track as WebVTT',
     handler: async ({ media }, _evt, payload) => {
       const { filePath, trackIndex } = (typeof payload === 'object' && payload !== null) ? payload : { filePath: payload, trackIndex: 0 };
-      if (!filePath || !media?.extractEmbeddedSubtitleVtt) {
+      const index = trackIndex === undefined || trackIndex === null ? 0 : trackIndex;
+      if (!filePath || !media?.extractEmbeddedSubtitleVtt || !isAllowedMediaToolInput(filePath)
+        || !Number.isInteger(index) || index < 0 || index > 999) {
         return { ok: false, content: null };
       }
-      return media.extractEmbeddedSubtitleVtt(filePath, trackIndex || 0);
+      return media.extractEmbeddedSubtitleVtt(filePath, index);
     }
   },
 
@@ -290,7 +326,10 @@ const IPC_HANDLERS = {
   'media:getInitial': {
     type: 'handle',
     description: 'Retrieve pending initial media launched via CLI or association',
-    handler: ({ window }) => {
+    handler: async ({ window }) => {
+      if (window.initialMediaPromise) {
+        await window.initialMediaPromise; // startup file may still be resolving
+      }
       const initial = window.getInitialMedia();
       window.consumeInitialMedia();
       return initial;
@@ -397,7 +436,8 @@ const IPC_HANDLERS = {
             }
           }
 
-          const subPaths = valid.filter((p) => media.SUB_EXTENSIONS.includes(path.extname(p).toLowerCase()));
+          // Same rule as fs:readSubtitle: subtitle extensions only, never from sensitive folders.
+          const subPaths = valid.filter((p) => isSafeSubtitleFile(p));
           if (!collectedMediaItems.length && subPaths.length) {
             return {
               subtitleOnly: {
@@ -416,19 +456,22 @@ const IPC_HANDLERS = {
         })();
       }
 
+      // Dropped files: resolved without blocking the main process (the containing folder is
+      // scanned for the queue, which can be large or on a network share).
+      return (async () => {
       const collectedMediaItems = [];
       for (const p of valid) {
         try {
-          const st = fs.statSync(p);
+          const st = await fs.promises.stat(p);
           if (st.isFile() && media.MEDIA_EXTENSIONS.has(path.extname(p).toLowerCase())) {
-            collectedMediaItems.push(media.buildItem(p));
+            collectedMediaItems.push(media.buildItemAsync ? await media.buildItemAsync(p) : media.buildItem(p));
           }
         } catch (err) {
           logger.warn(`Error resolving path "${p}":`, err.message);
         }
       }
 
-      const subPaths = valid.filter((p) => media.SUB_EXTENSIONS.includes(path.extname(p).toLowerCase()));
+      const subPaths = valid.filter((p) => isSafeSubtitleFile(p));
       if (!collectedMediaItems.length && subPaths.length) {
         return {
           subtitleOnly: {
@@ -454,8 +497,9 @@ const IPC_HANDLERS = {
       }
 
       if (!collectedMediaItems.length) return null;
-      const primaryFolder = media.scanFolderSync ? media.scanFolderSync(collectedMediaItems[0].folderPath) : media.scanFolder(collectedMediaItems[0].folderPath);
+      const primaryFolder = await (media.scanFolderAsync ? media.scanFolderAsync(collectedMediaItems[0].folderPath) : media.scanFolder(collectedMediaItems[0].folderPath));
       return { items: collectedMediaItems, folder: primaryFolder };
+      })();
     }
   },
 
@@ -712,6 +756,10 @@ function registerIpcRegistry(containerOrServices) {
   for (const [channel, def] of Object.entries(IPC_HANDLERS)) {
     const wrappedHandler = async (evt, ...args) => {
       try {
+        if (!isTrustedSender(evt)) {
+          logger.warn(`Rejected IPC "${channel}" from untrusted sender: ${evt?.senderFrame?.url || 'unknown frame'}`);
+          return null;
+        }
         if (typeof def.validate === 'function') {
           const isValid = def.validate(...args);
           if (!isValid) {
@@ -746,5 +794,8 @@ function registerIpcRegistry(containerOrServices) {
 
 module.exports = {
   IPC_HANDLERS,
-  registerIpcRegistry
+  registerIpcRegistry,
+  isTrustedSender,
+  isAllowedMediaToolInput,
+  APP_PAGE_URL
 };

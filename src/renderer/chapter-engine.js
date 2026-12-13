@@ -1,4 +1,4 @@
-// src/chapter-engine.js
+// src/renderer/chapter-engine.js
 // Timeline Chapter Markers, Segment Classification, AniSkip Engine & Skip Undo Actions for CopyCat Media Player
 // Universal Module Definition: Runs in Browser / Electron Renderer and Node.js Test Runner
 
@@ -141,24 +141,6 @@
 
     segments.sort((a, b) => a.start - b.start);
     return segments;
-  }
-
-  /**
-   * Finds the chapter at the specified timestamp
-   * @param {Array<{start: number, end: number, title?: string}>} chapters
-   * @param {number} time
-   * @returns {object|null}
-   */
-  function findChapterAtTime(chapters, time) {
-    if (!Array.isArray(chapters) || !Number.isFinite(time) || time < 0) return null;
-    for (let i = 0; i < chapters.length; i++) {
-      const ch = chapters[i];
-      const end = typeof ch.end === 'number' ? ch.end : Infinity;
-      if (time >= ch.start && time < end) {
-        return ch;
-      }
-    }
-    return null;
   }
 
   /**
@@ -700,7 +682,6 @@
   const CopyCatChapterEngine = {
     formatTime,
     classifySegments,
-    findChapterAtTime,
     getAdjacentChapter,
     seekToChapter,
     evaluateSegmentSkip,

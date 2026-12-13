@@ -85,10 +85,8 @@ function extractExpectedSha256(release, asset) {
     if (match) return (match[1] || match[2]).toLowerCase();
   }
 
-  // 2. Explicit SHA-256 tag in release notes: `SHA-256: <hash>` or `Checksum: <hash>`
-  const explicitMatch = body.match(/(?:sha[-_]?256|checksum)[\s:=]+([a-fA-F0-9]{64})/i);
-  if (explicitMatch) return explicitMatch[1].toLowerCase();
-
+  // A bare "SHA-256: <hash>" without the file name is not accepted: it could belong to any
+  // asset of the release. (Releases ship SHA256SUMS.txt with "<hash> *<file>" lines.)
   return null;
 }
 
@@ -98,7 +96,7 @@ function extractExpectedSha256(release, asset) {
  * @param {string} assetName
  * @returns {string|null}
  */
-function parseCompanionSha256(content, assetName = '') {
+function parseCompanionSha256(content, assetName = '', { assetSpecificFile = false } = {}) {
   if (!content || typeof content !== 'string') return null;
   const trimmed = content.trim();
 
@@ -114,19 +112,19 @@ function parseCompanionSha256(content, assetName = '') {
     if (yamlAssetMatch) return yamlAssetMatch[1].toLowerCase();
   }
 
-  // If content is an Electron Builder YAML manifest (contains version: or sha512:),
-  // only accept if explicit sha256 is declared; do NOT misinterpret sha512 or git commits as sha256.
+  // Electron Builder YAML (version:/sha512:) without the asset's own entry: never guess.
   if (/^version:\s*/m.test(trimmed) || /sha512:\s*/i.test(trimmed)) {
-    const explicitYamlSha256 = trimmed.match(/sha256:\s*([a-fA-F0-9]{64})/i);
-    if (explicitYamlSha256) return explicitYamlSha256[1].toLowerCase();
     return null;
   }
 
-  // 2. Dedicated single-line or single-hash checksum file
-  const lines = trimmed.split(/\r?\n/).map(l => l.trim()).filter(Boolean);
-  if (lines.length === 1) {
-    const singleMatch = lines[0].match(/([a-fA-F0-9]{64})/);
-    if (singleMatch) return singleMatch[1].toLowerCase();
+  // 2. A bare hash is only trusted from a companion file named after the asset
+  //    ("<asset>.sha256"), where the file name itself does the binding.
+  if (assetSpecificFile) {
+    const lines = trimmed.split(/\r?\n/).map(l => l.trim()).filter(Boolean);
+    if (lines.length === 1) {
+      const singleMatch = lines[0].match(/^([a-fA-F0-9]{64})\b/);
+      if (singleMatch) return singleMatch[1].toLowerCase();
+    }
   }
 
   return null;
@@ -139,24 +137,30 @@ function parseCompanionSha256(content, assetName = '') {
  * @param {number} maxRedirects
  * @returns {Promise<string|null>}
  */
-function fetchCompanionSha256(url, assetName = '', maxRedirects = 4) {
+function fetchCompanionSha256(url, assetName = '', maxRedirects = 4, assetSpecificFile = null) {
   return new Promise((resolve) => {
     if (!url || maxRedirects <= 0) return resolve(null);
     try {
       const parsed = new URL(url);
       if (parsed.protocol !== 'https:') return resolve(null);
+      if (assetSpecificFile === null) {
+        // Decided from the original release URL (redirect targets have opaque names).
+        const fileName = decodeURIComponent(parsed.pathname.split('/').pop() || '');
+        assetSpecificFile = Boolean(assetName) && fileName.toLowerCase() === `${assetName}.sha256`.toLowerCase();
+      }
     } catch {
       return resolve(null);
     }
     https.get(url, { headers: { 'User-Agent': 'CopyCat-Media-Player' }, timeout: 6000 }, (res) => {
       if (res.statusCode >= 300 && res.statusCode < 400 && res.headers.location) {
-        return fetchCompanionSha256(res.headers.location, assetName, maxRedirects - 1).then(resolve);
+        return fetchCompanionSha256(res.headers.location, assetName, maxRedirects - 1, assetSpecificFile).then(resolve);
       }
       if (res.statusCode !== 200) return resolve(null);
       let content = '';
+      res.setEncoding('utf8');
       res.on('data', chunk => content += chunk);
       res.on('end', () => {
-        resolve(parseCompanionSha256(content, assetName));
+        resolve(parseCompanionSha256(content, assetName, { assetSpecificFile }));
       });
     }).on('error', () => resolve(null));
   });
@@ -188,6 +192,7 @@ function checkForUpdates() {
 
     const req = https.get(reqOptions, (res) => {
       let data = '';
+      res.setEncoding('utf8'); // release notes can contain multi-byte characters
       res.on('data', (chunk) => {
         data += chunk;
       });
@@ -264,6 +269,17 @@ function checkForUpdates() {
   });
 }
 
+/** SHA-256 of a file on disk (lower-case hex). */
+function hashFileSha256(filePath) {
+  return new Promise((resolve, reject) => {
+    const hash = crypto.createHash('sha256');
+    const stream = fs.createReadStream(filePath);
+    stream.on('error', reject);
+    stream.on('data', (chunk) => hash.update(chunk));
+    stream.on('end', () => resolve(hash.digest('hex')));
+  });
+}
+
 /**
  * Download update setup asset with strict HTTPS, atomic staging, mandatory SHA-256 verification, and PE binary checks
  * @param {string} downloadUrl
@@ -281,11 +297,19 @@ function downloadUpdateAsset(downloadUrl, assetName, onProgress, expectedSha256 
     }
 
     const finalName = sanitizeAssetFileName(assetName);
-    const destPath = path.join(os.tmpdir(), finalName);
-    const tempPartPath = path.join(os.tmpdir(), `${finalName}.${Date.now()}.part`);
+    // Stage in a fresh, randomly named folder rather than at a predictable %TEMP% path.
+    let stagingDir;
+    try {
+      stagingDir = fs.mkdtempSync(path.join(os.tmpdir(), 'copycat-update-'));
+    } catch (err) {
+      return reject(new Error(`Could not create update staging folder: ${err.message}`));
+    }
+    const destPath = path.join(stagingDir, finalName);
+    const tempPartPath = path.join(stagingDir, `${finalName}.part`);
 
     function cleanup() {
-      try { if (fs.existsSync(tempPartPath)) fs.unlinkSync(tempPartPath); } catch {}
+      // Only called on failure: remove the whole private staging folder.
+      try { fs.rmSync(stagingDir, { recursive: true, force: true }); } catch {}
     }
 
     function get(currentUrl, redirectsLeft) {
@@ -480,7 +504,19 @@ async function downloadAndInstallUpdate(_requestedAsset, win, deps = {}) {
     }
 
     // Launch downloaded installer and quit current app instance
-    setTimeout(() => {
+    setTimeout(async () => {
+      // Hash the file on disk again right before running it: the download was verified as it
+      // streamed in, and the file must not have been swapped in the meantime.
+      const onDiskSha256 = await hashFileSha256(downloadedPath).catch(() => null);
+      if (!onDiskSha256 || onDiskSha256 !== expectedSha256.toLowerCase()) {
+        const errMsg = 'Update aborted: the downloaded installer changed on disk before launch';
+        logger.error(`${errMsg} (expected ${expectedSha256}, got ${onDiskSha256})`);
+        try { fs.unlinkSync(downloadedPath); } catch {}
+        if (win && !win.isDestroyed()) {
+          win.webContents.send('updater:error', { error: errMsg });
+        }
+        return;
+      }
       try {
         const child = spawn(downloadedPath, [], {
           detached: true,
@@ -514,5 +550,6 @@ module.exports = {
   downloadAndInstallUpdate,
   extractExpectedSha256,
   parseCompanionSha256,
-  fetchCompanionSha256
+  fetchCompanionSha256,
+  hashFileSha256
 };

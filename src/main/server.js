@@ -9,6 +9,11 @@ const { isValidMediaToken } = require('./media-token');
 
 const logger = createLogger('Server');
 
+/** Replace the per-session media token in a URL before it goes into a log line. */
+function redactToken(rawUrl) {
+  return String(rawUrl || '').replace(/([?&]token=)[^&#]*/gi, '$1REDACTED');
+}
+
 let appVersion = '1.4.1';
 try {
   const pkgPath = path.join(__dirname, '..', '..', 'package.json');
@@ -437,13 +442,14 @@ function startAiControlServer(port = 4500, containerOrServices, customRegistry =
   const commandRegistry = customRegistry || createDefaultCommandRegistry();
 
   const server = http.createServer((req, res) => {
-    // Socket Error Boundaries for incoming & outgoing streams
-    req.on('error', (err) => {
-      logger.warn(`Incoming HTTP request socket error (${req.method} ${req.url}):`, err.message);
-    });
-    res.on('error', (err) => {
-      logger.warn(`Outgoing HTTP response socket error (${req.method} ${req.url}):`, err.message);
-    });
+    // Socket Error Boundaries for incoming & outgoing streams (the media token is never logged)
+    // The player drops the old stream on every seek, so client aborts are routine, not warnings.
+    const logSocketError = (kind, err) => {
+      const routine = err && (err.code === 'ECONNRESET' || err.code === 'EPIPE' || err.code === 'ECONNABORTED' || err.message === 'aborted');
+      logger[routine ? 'debug' : 'warn'](`${kind} HTTP socket error (${req.method} ${redactToken(req.url)}):`, err && err.message);
+    };
+    req.on('error', (err) => logSocketError('Incoming', err));
+    res.on('error', (err) => logSocketError('Outgoing', err));
 
     try {
       const currentPort = (window && typeof window.getPort === 'function') ? window.getPort() : 4500;
@@ -508,7 +514,9 @@ function startAiControlServer(port = 4500, containerOrServices, customRegistry =
     if (origin && origin !== 'null') {
       try {
         const parsedOrigin = new URL(origin);
-        const allowedHosts = ['127.0.0.1', 'localhost', 'app', 'copycat'];
+        // Loopback web pages only. (The former single-label hosts "app" and "copycat" were unused
+        // and could have been served by any device on the LAN with that name.)
+        const allowedHosts = ['127.0.0.1', 'localhost', '[::1]'];
         if (!allowedHosts.includes(parsedOrigin.hostname)) {
           logger.warn(`Blocked unauthorized origin: ${origin}`);
           res.writeHead(403, { 'Content-Type': 'application/json' });
@@ -590,6 +598,7 @@ function startAiControlServer(port = 4500, containerOrServices, customRegistry =
       let raw = '';
       let aborted = false;
 
+      req.setEncoding('utf8'); // non-ASCII file paths must survive chunk boundaries
       req.on('data', (chunk) => {
         if (aborted) return;
         raw += chunk;
@@ -666,6 +675,7 @@ function startAiControlServer(port = 4500, containerOrServices, customRegistry =
 }
 
 module.exports = {
+  redactToken,
   CommandRegistry,
   createDefaultCommandRegistry,
   startAiControlServer

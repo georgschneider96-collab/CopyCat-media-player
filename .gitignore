@@ -8,14 +8,15 @@ bin/ffprobe.exe
 CopyCat-media-player-*.exe
 SHA256SUMS.txt
 *.zip
-CopyCat-Gesamtprojekt.txt
-CopyCat-Konversationsprotokoll.txt
-CopyCat-Protokoll.txt
-export_all.bat
-export_conversation.ps1
-export_conversation.py
-export_notebooklm.ps1
+# Personal notes, project exports and their scripts (kept out of the repository)
+_local/
+CopyCat-*.txt
+export_*
 _backup_before_cleanup/
 tests/last-test-output.txt
 dist-build-log.txt
 CLAUDE.md
+
+# Note: CopyCat.exe and bin/pip-helper.exe are compiled from bin/launcher.cs and bin/pip-helper.cs
+# by bin/build_launcher.cmd. They are kept in the repository because packaging (extraResources)
+# needs pip-helper.exe and no build step compiles it automatically.

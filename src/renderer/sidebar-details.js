@@ -1,4 +1,4 @@
-// src/sidebar-details.js
+// src/renderer/sidebar-details.js
 // Video Details & Embedded Metadata Inspector Card Subsystem for CopyCat Media Player
 // Universal Module Definition: Runs in Browser / Electron Renderer and Node.js Test Runner
 

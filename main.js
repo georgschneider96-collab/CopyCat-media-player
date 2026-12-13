@@ -1,25 +1,21 @@
-// main.js - VLCopyCat / CopyCat Media Player Main Process
-// Modular Architecture with Dependency Injection:
-//   - src/main/container.js      -> Lightweight IoC Service Container & WindowManager
-//   - src/main/stream-manager.js  -> Dedicated stream & thumbnail process manager
-//   - src/main/logger.js         -> Structured, prefixed logging
-//   - src/main/session.js        -> Windows OS integrations & AI sandbox breakout
-//   - src/main/updater.js        -> GitHub Releases auto-updater & installer staging
-//   - src/main/media-resolver.js -> Media detection, sniffer, probing & folder indexing
-//   - src/main/ipc.js            -> Declarative IPC registry with injected services
-//   - src/main/server.js         -> Local HTTP AI control server with dynamic command registry
+// main.js - CopyCat media player, Electron main process entry point.
+// Bootstraps the services in src/main/ (wired by the IoC container) and loads the renderer
+// page src/renderer/index.html:
+//   - src/main/container.js       -> IoC ServiceContainer & WindowManager
+//   - src/main/ipc.js             -> Declarative IPC registry with sender & input validation
+//   - src/main/media-resolver.js  -> FFprobe probing, subtitle extraction, media:/// protocol, folder scans
+//   - src/main/stream-manager.js  -> FFmpeg live streams & seekbar thumbnails
+//   - src/main/process-utils.js   -> Tracking & killing FFmpeg/FFprobe child processes
+//   - src/main/server.js          -> Local HTTP control server (127.0.0.1:4500)
+//   - src/main/session.js         -> Window state, taskbar buttons, Windows integration
+//   - src/main/updater.js         -> GitHub Releases updater with mandatory SHA-256
+//   - src/main/logger.js          -> Scoped file & console logging
 
 const { app, BrowserWindow, protocol, Menu, shell, session } = require('electron');
 const path = require('path');
 const fs = require('fs');
 const { Readable } = require('stream');
-const {
-  parseByteRange,
-  handleMediaProtocolRequest,
-  validateMediaProtocolUrl,
-  MEDIA_EXTENSIONS,
-  SUB_EXTENSIONS
-} = require('./src/main/media-resolver');
+const { handleMediaProtocolRequest } = require('./src/main/media-resolver');
 
 // 1. Structured Logging Module
 const { createLogger } = require('./src/main/logger');
@@ -101,7 +97,7 @@ function createMainWindow() {
     }
   });
 
-  mainWindow.loadFile(path.join(__dirname, 'src', 'index.html'));
+  mainWindow.loadFile(path.join(__dirname, 'src', 'renderer', 'index.html'));
 
   mainWindow.webContents.on('console-message', (event, level, message, line, sourceId) => {
     if (level >= 2 || process.env.COPYCAT_DEBUG) {
@@ -139,6 +135,20 @@ function createMainWindow() {
     return { action: 'deny' };
   });
 
+  // The window only ever shows the app's own page. Navigating anywhere else (a link in
+  // injected markup, a redirect) is blocked, so remote content can never run with the
+  // window.copycat bridge. Embedded <webview> tags are refused as well.
+  const appPageUrl = require('url').pathToFileURL(path.join(__dirname, 'src', 'renderer', 'index.html')).href.toLowerCase();
+  const blockForeignNavigation = (event, url) => {
+    if (String(url || '').split('#')[0].toLowerCase() !== appPageUrl) {
+      event.preventDefault();
+      mainLogger.warn(`Blocked main window navigation to: ${url}`);
+    }
+  };
+  mainWindow.webContents.on('will-navigate', blockForeignNavigation);
+  mainWindow.webContents.on('will-redirect', blockForeignNavigation);
+  mainWindow.webContents.on('will-attach-webview', (event) => event.preventDefault());
+
   // Attach all window lifecycle and state events cleanly via WindowManager
   windowManager.attachWindow(mainWindow);
 
@@ -151,26 +161,31 @@ const isSingleInstance = app.requestSingleInstanceLock();
 if (!isSingleInstance) {
   app.quit();
 } else {
-  const initialMedia = mediaService.resolveCliFile(process.argv);
-  if (initialMedia) {
-    if (initialMedia.filePath && typeof app.addRecentDocument === 'function') {
-      try { app.addRecentDocument(initialMedia.filePath); } catch {}
+  // The resolver returns { item, folder }; the path for the Windows jump list is item.filePath.
+  const addToRecentDocuments = (payload) => {
+    const filePath = payload && payload.item && payload.item.filePath;
+    if (filePath && typeof app.addRecentDocument === 'function') {
+      try { app.addRecentDocument(filePath); } catch {}
     }
-    windowManager.setInitialMedia(initialMedia);
-  }
+  };
+
+  // Resolved asynchronously so a large (network) folder does not block startup.
+  windowManager.setInitialMediaPromise(
+    mediaService.resolveCliFileAsync(process.argv).then((payload) => {
+      addToRecentDocuments(payload);
+      return payload;
+    })
+  );
 
   app.on('second-instance', (_event, commandLine) => {
     const win = windowManager.getWindow();
     if (win && !win.isDestroyed()) {
       windowManager.bringToFront(win);
-      const payload = mediaService.resolveCliFile(commandLine);
-      if (payload) {
-        if (payload.filePath && typeof app.addRecentDocument === 'function') {
-          try { app.addRecentDocument(payload.filePath); } catch {}
-        }
-        windowManager.setInitialMedia(payload);
-        win.webContents.send('media:initial', payload);
-      }
+      mediaService.resolveCliFileAsync(commandLine).then((payload) => {
+        if (!payload) return;
+        addToRecentDocuments(payload);
+        windowManager.setInitialMedia(payload); // sends right away when the page is loaded
+      }).catch((err) => mainLogger.warn('Failed to open file from second instance:', err.message));
     }
   });
 
@@ -212,11 +227,16 @@ if (!isSingleInstance) {
   });
 }
 
+// Stop every FFmpeg/FFprobe worker (streams, thumbnails, probes, subtitle extraction) on quit.
+const { killAllTrackedProcesses } = require('./src/main/process-utils');
+
 app.on('before-quit', () => {
   streamManager.killAll();
+  killAllTrackedProcesses();
 });
 
 app.on('window-all-closed', () => {
   streamManager.killAll();
+  killAllTrackedProcesses();
   if (process.platform !== 'darwin') app.quit();
 });

@@ -1,4 +1,4 @@
-// src/audio-engine.js
+// src/renderer/audio-engine.js
 // Web Audio API DSP Subsystem for CopyCat Media Player
 // Universal Module Definition: Runs in Browser / Electron Renderer and Node.js Test Runner
 

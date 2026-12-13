@@ -1,4 +1,4 @@
-// src/drawer-queue.js
+// src/renderer/drawer-queue.js
 // Queue Drawer, History Drawer, Bookmarks & Drag-and-Drop Reordering for CopyCat Media Player
 // Universal Module Definition: Runs in Browser / Electron Renderer and Node.js Test Runner
 
@@ -242,7 +242,8 @@
         window.removeEventListener('pointermove', onPointerMove);
         window.removeEventListener('pointerup', onPointerUp);
         window.removeEventListener('pointercancel', onPointerCancel);
-        window.removeEventListener('keydown', onEscapeCancel);
+        // Must match the capture flag used in addEventListener, or the listener is never removed.
+        window.removeEventListener('keydown', onEscapeCancel, true);
         if (scrollRaf) cancelAnimationFrame(scrollRaf);
 
         if (ghostEl) ghostEl.remove();

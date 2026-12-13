@@ -13,7 +13,7 @@ It ships with the following third-party software, which keeps its own license.
 - **Source code:** The corresponding source code is FFmpeg git commit `0fdb5829e3` (https://github.com/FFmpeg/FFmpeg/commit/0fdb5829e3), built with the configuration printed by `ffmpeg -buildconf`. The source of the external libraries in this build is linked from https://www.gyan.dev/ffmpeg/builds/.
 - CopyCat runs FFmpeg as a separate program; it is not linked into CopyCat's own code.
 
-## hls.js (`src/vendor/hls.min.js`)
+## hls.js (`src/renderer/vendor/hls.min.js`)
 
 - **Version:** 1.5.17 (https://github.com/video-dev/hls.js)
 - **License:** Apache License 2.0. Copyright © 2017 Dailymotion; parts © 2013-2015 Brightcove. Notice: `licenses/hls.js-LICENSE.txt`, license text: `licenses/Apache-2.0.txt`.

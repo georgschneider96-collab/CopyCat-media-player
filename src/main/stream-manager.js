@@ -5,6 +5,7 @@ const fs = require('fs');
 const { spawn } = require('child_process');
 const { createLogger } = require('./logger');
 const { getRequiredHeadersForUrl } = require('./stream-sniffer');
+const { terminateProcessTree, drainStderr, trackProcess } = require('./process-utils');
 
 const logger = createLogger('StreamManager');
 const MAX_THUMB_CACHE = 120;
@@ -30,7 +31,6 @@ class StreamProcessManager {
     this.activeStreamProc = null;
     this.activeThumbProc = null;
     this.thumbCache = new Map();
-    this._terminatedPids = new Set();
 
     // Ensure all spawned workers terminate cleanly if the Node process exits
     if (typeof process !== 'undefined' && process.once) {
@@ -39,59 +39,10 @@ class StreamProcessManager {
   }
 
   /**
-   * Universal, robust process terminator with graceful SIGKILL and conditional taskkill fallback
+   * Terminate a worker (SIGKILL, then taskkill /T /F on Windows if it is still alive).
    */
   _terminateProc(proc) {
-    if (!proc) return;
-    try {
-      if (proc._terminated) return;
-      proc._terminated = true;
-
-      const pid = proc.pid;
-      if (pid && this._terminatedPids.has(pid)) return;
-
-      if (pid) {
-        this._terminatedPids.add(pid);
-        if (this._terminatedPids.size > 200) {
-          const firstKey = this._terminatedPids.values().next().value;
-          this._terminatedPids.delete(firstKey);
-        }
-      }
-
-      if (proc.killed || (proc.exitCode !== null && proc.exitCode !== undefined)) {
-        return;
-      }
-
-      try { proc.kill('SIGKILL'); } catch {}
-
-      if (process.platform === 'win32' && pid && typeof pid === 'number') {
-        let hasExited = Boolean(proc.killed || proc.exitCode !== null);
-        const onExit = () => { hasExited = true; };
-        if (typeof proc.once === 'function') {
-          proc.once('exit', onExit);
-          proc.once('close', onExit);
-        }
-
-        const taskTimer = setTimeout(() => {
-          if (hasExited || proc.exitCode !== null) return;
-          try {
-            process.kill(pid, 0);
-            const killer = spawn('taskkill', ['/pid', String(pid), '/T', '/F'], { windowsHide: true });
-            killer.on('error', () => {});
-            killer.unref();
-          } catch {
-            // Process already exited cleanly, taskkill avoided
-          }
-        }, 120);
-        if (typeof taskTimer.unref === 'function') {
-          taskTimer.unref();
-        }
-      } else {
-        try { proc.kill('SIGKILL'); } catch {}
-      }
-    } catch (err) {
-      logger.debug('Process kill notice:', err.message);
-    }
+    terminateProcessTree(proc);
   }
 
   /**
@@ -249,8 +200,9 @@ class StreamProcessManager {
       res.socket?.setNoDelay?.(true);
     } catch {}
 
-    const proc = spawn(ffmpegPath, args, { windowsHide: true });
+    const proc = trackProcess(spawn(ffmpegPath, args, { windowsHide: true }));
     this.activeStreamProc = proc;
+    const getStderr = drainStderr(proc); // an undrained stderr pipe can fill up and stall the stream
 
     proc.stdout.pipe(res);
     proc.stdout.on('error', () => cleanup());
@@ -269,18 +221,24 @@ class StreamProcessManager {
         proc.stdout.unpipe(res);
         proc.stdout.destroy();
       } catch {}
+      // Without this the player's request would hang until it times out.
+      try { if (!res.writableEnded) res.destroy(); } catch {}
       this._terminateProc(proc);
     };
 
     req.once('close', cleanup);
     res.once('close', cleanup);
     proc.once('error', (err) => {
-      logger.debug('FFmpeg stream worker error:', err.message);
+      logger.warn('FFmpeg stream worker error:', err.message);
       cleanup();
     });
-    proc.once('close', () => {
+    proc.once('close', (code) => {
       if (this.activeStreamProc === proc) {
         this.activeStreamProc = null;
+      }
+      if (!cleanedUp && code !== 0) {
+        const detail = getStderr();
+        logger.warn(`FFmpeg stream exited with code ${code}${detail ? `: ${detail}` : ''}`);
       }
     });
   }
@@ -361,8 +319,9 @@ class StreamProcessManager {
       'pipe:1'
     );
 
-    const proc = spawn(ffmpegPath, args, { windowsHide: true });
+    const proc = trackProcess(spawn(ffmpegPath, args, { windowsHide: true }));
     this.activeThumbProc = proc;
+    const getStderr = drainStderr(proc);
 
     let finished = false;
     const timer = setTimeout(() => {
@@ -428,6 +387,7 @@ class StreamProcessManager {
           res.end(fullBuf);
         }
       } else {
+        logger.debug(`Thumbnail extraction failed (code ${code})${getStderr() ? `: ${getStderr()}` : ''}`);
         if (!res.headersSent) {
           res.writeHead(500, { 'Content-Type': 'text/plain; charset=utf-8' });
           res.end('Failed to extract thumbnail');

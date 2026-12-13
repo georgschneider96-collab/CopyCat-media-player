@@ -121,10 +121,6 @@ window.VLC_ICONS = {
     <line x1="17.5" y1="6.5" x2="6.5" y2="17.5"/>
   </svg>`,
 
-  bookmark: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round">
-    <path d="M6 4.5H18C18.55 4.5 19 4.95 19 5.5V20L12 15.8L5 20V5.5C5 4.95 5.45 4.5 6 4.5Z"/>
-  </svg>`,
-
   snapshot: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round">
     <rect x="3" y="6" width="18" height="13" rx="2.5"/>
     <circle cx="12" cy="12.5" r="3.2"/>
@@ -196,11 +192,5 @@ window.VLC_ICONS = {
     <circle cx="12" cy="12" r="10"/>
     <line x1="2" y1="12" x2="22" y2="12"/>
     <path d="M12 2a15.3 15.3 0 0 1 4 10 15.3 15.3 0 0 1-4 10 15.3 15.3 0 0 1-4-10 15.3 15.3 0 0 1 4-10z"/>
-  </svg>`,
-
-  external: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
-    <path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6"/>
-    <polyline points="15 3 21 3 21 9"/>
-    <line x1="10" y1="14" x2="21" y2="3"/>
   </svg>`
 };

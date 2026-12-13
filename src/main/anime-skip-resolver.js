@@ -4,17 +4,64 @@
 // and generates contiguous in-memory chapter boundaries for real-time in-player timeline skipping.
 
 const https = require('https');
-const path = require('path');
 const { createLogger } = require('./logger');
 
 const logger = createLogger('AnimeSkipResolver');
 
-// In-memory caches to prevent redundant network requests
-const malIdCache = new Map(); // seriesTitle.toLowerCase() -> malId
-const skipTimesCache = new Map(); // `${malId}_${episode}` -> skipData
+// In-memory caches to prevent redundant network requests.
+// Hits are kept for the session; a definitive "not found" for a while; a failed request
+// (timeout, HTTP 429 rate limit, 5xx) only briefly, so a hiccup does not disable chapters
+// for that show until the app restarts. Each cache is bounded (least recently used goes first).
+const CACHE_MAX_ENTRIES = 300;
+const NOT_FOUND_TTL_MS = 30 * 60 * 1000;
+const TRANSIENT_FAILURE_TTL_MS = 60 * 1000;
+
+const malIdCache = new Map(); // seriesTitle.toLowerCase() -> { value, expires }
+const skipTimesCache = new Map(); // `${malId}_${episode}` -> { value, expires }
+
+/** Returns the cached value, or undefined when missing or expired. */
+function cacheGet(map, key) {
+  const entry = map.get(key);
+  if (!entry) return undefined;
+  if (entry.expires && Date.now() > entry.expires) {
+    map.delete(key);
+    return undefined;
+  }
+  map.delete(key); // refresh LRU position
+  map.set(key, entry);
+  return entry.value;
+}
+
+function cacheSet(map, key, value, ttlMs = 0) {
+  map.delete(key);
+  map.set(key, { value, expires: ttlMs > 0 ? Date.now() + ttlMs : 0 });
+  while (map.size > CACHE_MAX_ENTRIES) {
+    map.delete(map.keys().next().value);
+  }
+}
+
+/** HTTP statuses that mean "try again later" rather than "this does not exist". */
+function isTransientStatus(status) {
+  return status === 408 || status === 429 || status >= 500 || !status;
+}
+
+// Indirection so tests can stub the network.
+let requestImpl = (...args) => requestJson(...args);
+function _setRequestImplForTests(fn) {
+  requestImpl = typeof fn === 'function' ? fn : (...args) => requestJson(...args);
+  malIdCache.clear();
+  skipTimesCache.clear();
+}
 
 /**
  * Perform a resilient HTTPS request with strict timeout
+ */
+// AniList / AniSkip answers are small JSON documents.
+const MAX_JSON_RESPONSE_BYTES = 2 * 1024 * 1024;
+
+/**
+ * HTTPS JSON request. timeoutMs bounds the whole request (not just socket idle time) and the
+ * body is capped at MAX_JSON_RESPONSE_BYTES; the promise always settles exactly once.
  */
 function requestJson(url, options = {}, postData = null, timeoutMs = 4500) {
   return new Promise((resolve, reject) => {
@@ -24,6 +71,24 @@ function requestJson(url, options = {}, postData = null, timeoutMs = 4500) {
     } catch (e) {
       return reject(e);
     }
+
+    let settled = false;
+    let req = null;
+    const fail = (err) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(deadlineTimer);
+      try { if (req) req.destroy(); } catch {}
+      reject(err);
+    };
+    const succeed = (value) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(deadlineTimer);
+      resolve(value);
+    };
+    const deadlineTimer = setTimeout(() => fail(new Error(`Request timed out after ${timeoutMs}ms: ${url}`)), timeoutMs);
+    if (typeof deadlineTimer.unref === 'function') deadlineTimer.unref();
 
     const reqOptions = {
       hostname: parsedUrl.hostname,
@@ -39,27 +104,26 @@ function requestJson(url, options = {}, postData = null, timeoutMs = 4500) {
       timeout: timeoutMs
     };
 
-    const req = https.request(reqOptions, (res) => {
+    req = (options.requestFn || https.request)(reqOptions, (res) => {
       let data = '';
-      res.on('data', (chunk) => { data += chunk; });
+      res.setEncoding('utf8'); // keep multi-byte characters intact across chunks
+      res.on('data', (chunk) => {
+        data += chunk;
+        if (data.length > MAX_JSON_RESPONSE_BYTES) fail(new Error(`Response too large: ${url}`));
+      });
+      res.on('error', fail);
+      res.on('aborted', () => fail(new Error(`Response aborted: ${url}`)));
       res.on('end', () => {
         try {
-          const json = JSON.parse(data);
-          resolve({ status: res.statusCode, json, raw: data });
+          succeed({ status: res.statusCode, json: JSON.parse(data), raw: data });
         } catch {
-          resolve({ status: res.statusCode, json: null, raw: data });
+          succeed({ status: res.statusCode, json: null, raw: data });
         }
       });
     });
 
-    req.on('timeout', () => {
-      req.destroy();
-      reject(new Error(`Request timed out after ${timeoutMs}ms: ${url}`));
-    });
-
-    req.on('error', (err) => {
-      reject(err);
-    });
+    req.on('timeout', () => fail(new Error(`Request timed out after ${timeoutMs}ms: ${url}`)));
+    req.on('error', fail);
 
     if (postData) {
       req.write(postData);
@@ -130,10 +194,12 @@ function parseAnimeTitleAndEpisode(rawTitle) {
 async function resolveMalId(seriesTitle) {
   if (!seriesTitle || typeof seriesTitle !== 'string') return null;
   const key = seriesTitle.trim().toLowerCase();
-  if (malIdCache.has(key)) {
-    return malIdCache.get(key);
+  const cached = cacheGet(malIdCache, key);
+  if (cached !== undefined) {
+    return cached;
   }
 
+  let ttl = TRANSIENT_FAILURE_TTL_MS;
   try {
     const query = `
       query ($search: String) {
@@ -152,115 +218,23 @@ async function resolveMalId(seriesTitle) {
       variables: { search: seriesTitle.trim() }
     });
 
-    const res = await requestJson('https://graphql.anilist.co', {}, payload, 4000);
+    const res = await requestImpl('https://graphql.anilist.co', {}, payload, 4000);
     if (res.status === 200 && res.json && res.json.data && res.json.data.Media) {
       const media = res.json.data.Media;
       const malId = media.idMal;
       if (malId) {
-        malIdCache.set(key, malId);
+        cacheSet(malIdCache, key, malId);
         logger.info(`Resolved "${seriesTitle}" -> MAL ID ${malId} ("${media.title.english || media.title.romaji}")`);
         return malId;
       }
     }
+    // AniList answers 404 for "no such anime"; that is definitive, unlike 429/5xx.
+    if (!isTransientStatus(res.status)) ttl = NOT_FOUND_TTL_MS;
   } catch (err) {
     logger.debug(`AniList resolution failed for "${seriesTitle}":`, err.message);
   }
 
-  malIdCache.set(key, null);
-  return null;
-}
-
-const showMetadataCache = new Map(); // seriesTitle.toLowerCase() -> show metadata
-
-/**
- * Clean HTML markup and formatting from AniList description / synopsis
- */
-function cleanSynopsisText(raw) {
-  if (!raw || typeof raw !== 'string') return '';
-  return raw
-    .replace(/<br\s*\/?>/gi, '\n')
-    .replace(/<[^>]+>/g, '')
-    .replace(/&amp;/g, '&')
-    .replace(/&lt;/g, '<')
-    .replace(/&gt;/g, '>')
-    .replace(/&quot;/g, '"')
-    .replace(/&#039;/g, "'")
-    .replace(/\n{3,}/g, '\n\n')
-    .trim();
-}
-
-/**
- * Query AniList for rich series / show metadata (title, year, studio, genres, synopsis)
- * Completely free, zero API keys, and fast cached responses.
- */
-async function fetchAnimeShowMetadata(seriesTitle) {
-  if (!seriesTitle || typeof seriesTitle !== 'string') return null;
-  const key = seriesTitle.trim().toLowerCase();
-  if (showMetadataCache.has(key)) {
-    return showMetadataCache.get(key);
-  }
-
-  try {
-    const query = `
-      query ($search: String) {
-        Media(search: $search, type: ANIME) {
-          id
-          idMal
-          title {
-            english
-            romaji
-            native
-          }
-          format
-          season
-          seasonYear
-          startDate {
-            year
-          }
-          episodes
-          genres
-          studios(isMain: true) {
-            nodes {
-              name
-              isAnimationStudio
-            }
-          }
-          description(asHtml: false)
-        }
-      }
-    `;
-    const payload = JSON.stringify({
-      query,
-      variables: { search: seriesTitle.trim() }
-    });
-
-    const res = await requestJson('https://graphql.anilist.co', {}, payload, 4000);
-    if (res.status === 200 && res.json && res.json.data && res.json.data.Media) {
-      const media = res.json.data.Media;
-      if (media.idMal) {
-        malIdCache.set(key, media.idMal);
-      }
-      const studioNode = (media.studios && Array.isArray(media.studios.nodes))
-        ? (media.studios.nodes.find((s) => s.isAnimationStudio) || media.studios.nodes[0])
-        : null;
-      const result = {
-        title: media.title?.english || media.title?.romaji || media.title?.native || seriesTitle,
-        englishTitle: media.title?.english || '',
-        romajiTitle: media.title?.romaji || '',
-        format: media.format || '',
-        year: media.startDate?.year || media.seasonYear || null,
-        studio: studioNode?.name || '',
-        genres: Array.isArray(media.genres) ? media.genres : [],
-        synopsis: cleanSynopsisText(media.description)
-      };
-      showMetadataCache.set(key, result);
-      return result;
-    }
-  } catch (err) {
-    logger.debug(`AniList metadata resolution failed for "${seriesTitle}":`, err.message);
-  }
-
-  showMetadataCache.set(key, null);
+  cacheSet(malIdCache, key, null, ttl);
   return null;
 }
 
@@ -271,7 +245,7 @@ async function fetchAniSkipRaw(malId, episodeNumber, durationSec = 1420) {
   try {
     const durParam = Math.round(durationSec > 0 ? durationSec : 1420);
     const url = `https://api.aniskip.com/v2/skip-times/${malId}/${episodeNumber}?types=op&types=ed&types=mixed-op&types=mixed-ed&types=recap&episodeLength=${durParam}`;
-    const res = await requestJson(url, {}, null, 3500);
+    const res = await requestImpl(url, {}, null, 3500);
 
     if (res.status === 200 && res.json && res.json.found && Array.isArray(res.json.results)) {
       let op = null;
@@ -289,12 +263,14 @@ async function fetchAniSkipRaw(malId, episodeNumber, durationSec = 1420) {
           ed = { start, end };
         }
       }
-      return { op, ed };
+      return { op, ed, transient: false };
     }
+    // AniSkip answers 404 / found:false when nobody submitted times for the episode.
+    return { op: null, ed: null, transient: isTransientStatus(res.status) };
   } catch (err) {
     logger.debug(`AniSkip raw fetch failed for MAL ID ${malId} ep ${episodeNumber}:`, err.message);
   }
-  return { op: null, ed: null };
+  return { op: null, ed: null, transient: true };
 }
 
 /**
@@ -308,8 +284,9 @@ async function fetchAniSkipRaw(malId, episodeNumber, durationSec = 1420) {
 async function fetchAnimeSkipTimes(malId, episodeNumber, durationSec = 1420) {
   if (!malId || !episodeNumber) return null;
   const cacheKey = `${malId}_${episodeNumber}`;
-  if (skipTimesCache.has(cacheKey)) {
-    return skipTimesCache.get(cacheKey);
+  const cached = cacheGet(skipTimesCache, cacheKey);
+  if (cached !== undefined) {
+    return cached;
   }
 
   const dur = durationSec > 0 ? durationSec : 1420;
@@ -319,12 +296,12 @@ async function fetchAnimeSkipTimes(malId, episodeNumber, durationSec = 1420) {
 
   if (op || ed) {
     const result = { op, ed };
-    skipTimesCache.set(cacheKey, result);
+    cacheSet(skipTimesCache, cacheKey, result);
     logger.info(`Anime skip times resolved for MAL ID ${malId} ep ${episodeNumber}: OP=${JSON.stringify(op)}, ED=${JSON.stringify(ed)}`);
     return result;
   }
 
-  skipTimesCache.set(cacheKey, null);
+  cacheSet(skipTimesCache, cacheKey, null, current.transient ? TRANSIENT_FAILURE_TTL_MS : NOT_FOUND_TTL_MS);
   return null;
 }
 
@@ -436,110 +413,11 @@ function buildContiguousChapters(skipData, totalDurationSec) {
   return chapters;
 }
 
-/**
- * Format chapters array into standard FFmpeg ffmetadata text
- */
-function generateFfmetadataText(chapters, title = '') {
-  let out = ';FFMETADATA1\n';
-  if (title) {
-    out += `title=${title.replace(/[=;#]/g, '')}\n`;
-  }
-  out += '\n';
-
-  for (const ch of chapters) {
-    const startMs = Math.round(ch.start * 1000);
-    const endMs = Math.round(ch.end * 1000);
-    if (endMs <= startMs) continue;
-
-    out += '[CHAPTER]\n';
-    out += 'TIMEBASE=1/1000\n';
-    out += `START=${startMs}\n`;
-    out += `END=${endMs}\n`;
-    out += `title=${(ch.title || 'Chapter').replace(/[=;#]/g, '')}\n\n`;
-  }
-
-  return out;
-}
-
-/**
- * Autocorrect / autofill raw timestamp input into normalized MM:SS or HH:MM:SS format
- * Examples:
- *  - "1" -> "00:01"
- *  - "45" -> "00:45"
- *  - "130" -> "01:30"
- *  - "1830" -> "18:30"
- *  - "18.30" -> "18:30"
- *  - "11830" -> "01:18:30"
- *  - "1:30" -> "01:30"
- */
-function formatTimecodeAutocorrect(raw) {
-  if (raw === null || raw === undefined) return '';
-  let str = String(raw).trim();
-  if (!str) return '';
-
-  // If user used dot or comma as separator (e.g. "18.30" or "1.30"), normalize to ":"
-  if (/^\d+[.,]\d+([.,]\d+)?$/.test(str)) {
-    str = str.replace(/[.,]/g, ':');
-  }
-
-  // Case A: Input contains colons (e.g. "1:30", "18:30", "1:5", "1:15:30")
-  if (str.includes(':')) {
-    const parts = str.split(':').map((p) => p.trim());
-    if (parts.length === 2) {
-      const m = parseInt(parts[0], 10) || 0;
-      const s = parseInt(parts[1], 10) || 0;
-      return `${String(m).padStart(2, '0')}:${String(s).padStart(2, '0')}`;
-    }
-    if (parts.length === 3) {
-      const h = parseInt(parts[0], 10) || 0;
-      const m = parseInt(parts[1], 10) || 0;
-      const s = parseInt(parts[2], 10) || 0;
-      return `${String(h).padStart(2, '0')}:${String(m).padStart(2, '0')}:${String(s).padStart(2, '0')}`;
-    }
-  }
-
-  // Case B: Pure digits without colon
-  const digits = str.replace(/\D/g, '');
-  if (!digits) return '';
-
-  if (digits.length <= 2) {
-    const s = parseInt(digits, 10);
-    if (s < 60) {
-      return `00:${String(s).padStart(2, '0')}`;
-    } else {
-      const m = Math.floor(s / 60);
-      const rem = s % 60;
-      return `${String(m).padStart(2, '0')}:${String(rem).padStart(2, '0')}`;
-    }
-  } else if (digits.length === 3) {
-    const m = parseInt(digits.slice(0, 1), 10);
-    const s = parseInt(digits.slice(1), 10);
-    return `${String(m).padStart(2, '0')}:${String(s).padStart(2, '0')}`;
-  } else if (digits.length === 4) {
-    const m = parseInt(digits.slice(0, 2), 10);
-    const s = parseInt(digits.slice(2), 10);
-    return `${String(m).padStart(2, '0')}:${String(s).padStart(2, '0')}`;
-  } else if (digits.length === 5) {
-    const h = parseInt(digits.slice(0, 1), 10);
-    const m = parseInt(digits.slice(1, 3), 10);
-    const s = parseInt(digits.slice(3), 10);
-    return `${String(h).padStart(2, '0')}:${String(m).padStart(2, '0')}:${String(s).padStart(2, '0')}`;
-  } else if (digits.length >= 6) {
-    const h = parseInt(digits.slice(0, 2), 10);
-    const m = parseInt(digits.slice(2, 4), 10);
-    const s = parseInt(digits.slice(4, 6), 10);
-    return `${String(h).padStart(2, '0')}:${String(m).padStart(2, '0')}:${String(s).padStart(2, '0')}`;
-  }
-
-  return str;
-}
-
 module.exports = {
   parseAnimeTitleAndEpisode,
   resolveMalId,
   fetchAnimeSkipTimes,
   buildContiguousChapters,
-  generateFfmetadataText,
-  formatTimecodeAutocorrect,
-  fetchAnimeShowMetadata
+  requestJson,
+  _setRequestImplForTests
 };

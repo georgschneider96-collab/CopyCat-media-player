@@ -1,70 +1,166 @@
 // src/main/sniffers/base-sniffer.js
 // Core Browser Engine, Dynamic CDN Header Registry & Shared Infrastructure for Sniffer Strategies
 
+const net = require('net');
+const dns = require('dns');
 const { BrowserWindow, session } = require('electron');
 const { createLogger } = require('../logger');
 
 const logger = createLogger('StreamSniffer');
 
 const SNIFF_CACHE_TTL_MS = 5 * 60 * 1000;
+const SNIFF_CACHE_MAX_ENTRIES = 50;
+const HOST_HEADER_REGISTRY_MAX = 500;
 const sniffCache = new Map(); // webpageUrl -> { timestamp, result }
+
+// Electron never frees a session created with fromPartition(), so a fresh partition per sniff
+// leaked one session (plus its webRequest closures) every time. In-memory partitions are
+// instead reused from a small pool, cleared of handlers, storage and cache between sniffs.
+const idleSnifferPartitions = [];
+let snifferPartitionCounter = 0;
+
+function acquireSnifferPartition() {
+  return idleSnifferPartitions.pop() || `sniffer-${++snifferPartitionCounter}`;
+}
+
+async function releaseSnifferSession(sess, partition) {
+  if (!sess) return;
+  try {
+    sess.webRequest.onBeforeRequest(null);
+    sess.webRequest.onBeforeSendHeaders(null);
+  } catch {}
+  try { if (typeof sess.setPermissionRequestHandler === 'function') sess.setPermissionRequestHandler(null); } catch {}
+  try { if (typeof sess.clearStorageData === 'function') await sess.clearStorageData(); } catch {}
+  try { if (typeof sess.clearCache === 'function') await sess.clearCache(); } catch {}
+  if (partition) idleSnifferPartitions.push(partition);
+}
+
+/** Store a sniff result, dropping expired entries and the oldest ones beyond the cap. */
+function rememberSniffResult(url, result) {
+  const now = Date.now();
+  for (const [key, entry] of sniffCache) {
+    if (now - entry.timestamp >= SNIFF_CACHE_TTL_MS) sniffCache.delete(key);
+  }
+  sniffCache.delete(url);
+  sniffCache.set(url, { timestamp: now, result });
+  while (sniffCache.size > SNIFF_CACHE_MAX_ENTRIES) sniffCache.delete(sniffCache.keys().next().value);
+}
 
 // Dynamic registry mapping CDN hostnames (e.g. video4.videa.hu) -> { Referer, Origin } seen on the page that used them
 const hostHeaderRegistry = new Map();
 
+/** Lower-cases a hostname and strips IPv6 brackets, an IPv6 zone id and trailing dots ("localhost."). */
+function normalizeHostname(hostname) {
+  return String(hostname).trim().toLowerCase()
+    .replace(/^\[|\]$/g, '')
+    .replace(/%.*$/, '')
+    .replace(/\.+$/, '');
+}
+
+function isPrivateIpv4Octets(b0, b1) {
+  if (b0 === 127) return true;                        // 127.0.0.0/8 loopback
+  if (b0 === 0) return true;                          // 0.0.0.0/8 "this network"
+  if (b0 === 10) return true;                         // 10.0.0.0/8 RFC 1918
+  if (b0 === 172 && b1 >= 16 && b1 <= 31) return true; // 172.16.0.0/12 RFC 1918
+  if (b0 === 192 && b1 === 168) return true;          // 192.168.0.0/16 RFC 1918
+  if (b0 === 169 && b1 === 254) return true;          // 169.254.0.0/16 link-local / cloud metadata
+  if (b0 === 100 && b1 >= 64 && b1 <= 127) return true; // 100.64.0.0/10 CGNAT
+  if (b0 >= 224) return true;                         // multicast, reserved, broadcast
+  return false;
+}
+
+/** Parses an IPv6 literal (with optional embedded dotted IPv4 tail) into eight 16-bit groups, or null. */
+function parseIpv6Groups(addr) {
+  if (!net.isIPv6(addr)) return null;
+  let text = addr;
+  const v4Tail = text.match(/(\d+)\.(\d+)\.(\d+)\.(\d+)$/);
+  if (v4Tail) {
+    const [a, b, c, d] = v4Tail.slice(1).map(Number);
+    text = text.slice(0, v4Tail.index) + ((a << 8) | b).toString(16) + ':' + ((c << 8) | d).toString(16);
+  }
+  const halves = text.split('::');
+  const head = halves[0] ? halves[0].split(':') : [];
+  const tail = halves.length > 1 && halves[1] ? halves[1].split(':') : [];
+  const fill = halves.length > 1 ? 8 - head.length - tail.length : 0;
+  const groups = [...head, ...new Array(fill).fill('0'), ...tail].map((g) => parseInt(g, 16));
+  return groups.length === 8 && groups.every((g) => g >= 0 && g <= 0xffff) ? groups : null;
+}
+
 /**
- * Test whether a hostname points to a private (RFC 1918), loopback, link-local, or internal network address
+ * Test whether a hostname literal points to a private (RFC 1918), loopback, link-local, or internal
+ * network address. Covers IPv4-mapped/compatible IPv6 (::ffff:7f00:1), NAT64 and 6to4 forms of
+ * private IPv4 addresses. DNS names are only judged by name here; use hostResolvesToPrivate for those.
  * @param {string} hostname
  * @returns {boolean} True if private/loopback/internal, false if public host
  */
 function isPrivateOrLoopbackHost(hostname) {
   if (!hostname || typeof hostname !== 'string') return true;
-  const cleanHost = hostname.trim().toLowerCase().replace(/^\[|\]$/g, '');
+  const cleanHost = normalizeHostname(hostname);
+  if (!cleanHost) return true;
 
-  if (
-    cleanHost === 'localhost' ||
-    cleanHost.endsWith('.localhost') ||
-    cleanHost === '0.0.0.0' ||
-    cleanHost === '::1' ||
-    cleanHost === '::'
-  ) {
-    return true;
-  }
+  if (cleanHost === 'localhost' || cleanHost.endsWith('.localhost')) return true;
 
-  // IPv4 dotted-decimal: A.B.C.D
+  // IPv4 dotted-decimal: A.B.C.D (a malformed octet is blocked)
   const ipv4Match = cleanHost.match(/^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/);
   if (ipv4Match) {
-    const [b0, b1, b2, b3] = ipv4Match.slice(1).map(Number);
-    if (b0 > 255 || b1 > 255 || b2 > 255 || b3 > 255) return true; // Malformed octet, block
+    const octets = ipv4Match.slice(1).map(Number);
+    if (octets.some((o) => o > 255)) return true;
+    return isPrivateIpv4Octets(octets[0], octets[1]);
+  }
 
-    // 127.0.0.0/8 (Loopback)
-    if (b0 === 127) return true;
-    // 0.0.0.0/8 (This host on this network)
-    if (b0 === 0) return true;
-    // 10.0.0.0/8 (RFC 1918 Private)
-    if (b0 === 10) return true;
-    // 172.16.0.0/12 (RFC 1918 Private: 172.16.0.0 - 172.31.255.255)
-    if (b0 === 172 && b1 >= 16 && b1 <= 31) return true;
-    // 192.168.0.0/16 (RFC 1918 Private)
-    if (b0 === 192 && b1 === 168) return true;
-    // 169.254.0.0/16 (RFC 3927 Link-Local / Cloud Metadata)
-    if (b0 === 169 && b1 === 254) return true;
-    // 100.64.0.0/10 (RFC 6598 Shared Address Space / CGNAT)
-    if (b0 === 100 && b1 >= 64 && b1 <= 127) return true;
-
+  if (cleanHost.includes(':')) {
+    const g = parseIpv6Groups(cleanHost);
+    if (!g) return true; // unparsable IPv6 literal: fail closed
+    const embeddedV4Private = (hi, lo) => isPrivateIpv4Octets(hi >> 8, hi & 0xff) || (hi === 0 && lo === 0);
+    const firstFiveZero = g[0] === 0 && g[1] === 0 && g[2] === 0 && g[3] === 0 && g[4] === 0;
+    if (firstFiveZero && g[5] === 0 && g[6] === 0 && g[7] <= 1) return true;      // :: and ::1
+    if (firstFiveZero && g[5] === 0xffff) return embeddedV4Private(g[6], g[7]);   // ::ffff:a.b.c.d (IPv4-mapped)
+    if (firstFiveZero && g[5] === 0) return embeddedV4Private(g[6], g[7]);        // ::a.b.c.d (IPv4-compatible)
+    if (g[0] === 0x64 && g[1] === 0xff9b && g[2] === 0 && g[3] === 0 && g[4] === 0 && g[5] === 0) {
+      return embeddedV4Private(g[6], g[7]);                                          // 64:ff9b::/96 NAT64
+    }
+    if (g[0] === 0x64 && g[1] === 0xff9b && g[2] === 1) return true;                 // 64:ff9b:1::/48 local NAT64
+    if (g[0] === 0x2002) return embeddedV4Private(g[1], g[2]);                       // 2002::/16 6to4
+    if ((g[0] & 0xfe00) === 0xfc00) return true;                                     // fc00::/7 unique local
+    if ((g[0] & 0xffc0) === 0xfe80) return true;                                     // fe80::/10 link-local
+    if ((g[0] & 0xffc0) === 0xfec0) return true;                                     // fec0::/10 site-local (deprecated)
+    if ((g[0] & 0xff00) === 0xff00) return true;                                     // ff00::/8 multicast
     return false;
   }
 
-  // IPv6 address checks
-  if (cleanHost.includes(':')) {
-    if (cleanHost === '::1' || cleanHost === '::') return true;
-    // fc00::/7 (Unique Local Address)
-    if (/^f[cd][0-9a-f]{2}:/i.test(cleanHost) || /^fc00::/i.test(cleanHost) || /^fd[0-9a-f]{2}:/i.test(cleanHost)) return true;
-    // fe80::/10 (Link-Local Address)
-    if (/^fe[89ab][0-9a-f]:/i.test(cleanHost) || /^fe80:/i.test(cleanHost)) return true;
-  }
-
   return false;
+}
+
+/**
+ * Returns a cached host -> addresses lookup. Prefers the sniffer session's own Chromium resolver
+ * (session.resolveHost) so the answer matches what the page's requests will use.
+ * Resolves to an array of address strings, or null when the name cannot be resolved.
+ */
+function createHostResolver(sess) {
+  const cache = new Map();
+  const lookup = (host) => {
+    if (sess && typeof sess.resolveHost === 'function') {
+      return sess.resolveHost(host).then((r) => (r && Array.isArray(r.endpoints) ? r.endpoints.map((e) => e.address) : []));
+    }
+    return dns.promises.lookup(host, { all: true, verbatim: true }).then((list) => list.map((e) => e.address));
+  };
+  return (host) => {
+    if (!cache.has(host)) cache.set(host, lookup(host).catch(() => null));
+    return cache.get(host);
+  };
+}
+
+/**
+ * True when the host is a private literal, or a DNS name that resolves to any private address
+ * (e.g. 192.168.1.1.nip.io). failClosed decides the answer when the name cannot be resolved.
+ */
+async function hostResolvesToPrivate(hostname, resolveHost, { failClosed = true } = {}) {
+  if (isPrivateOrLoopbackHost(hostname)) return true;
+  const clean = normalizeHostname(hostname);
+  if (net.isIP(clean)) return false;
+  const addresses = await resolveHost(clean);
+  if (!Array.isArray(addresses) || addresses.length === 0) return failClosed;
+  return addresses.some((a) => isPrivateOrLoopbackHost(a));
 }
 
 /**
@@ -76,10 +172,14 @@ function registerStreamHostHeaders(targetUrl, headers = {}) {
     const host = parsed.hostname.toLowerCase();
     if (!host) return;
     const existing = hostHeaderRegistry.get(host) || {};
+    hostHeaderRegistry.delete(host); // re-insert as most recent
     hostHeaderRegistry.set(host, {
       Referer: headers.Referer || existing.Referer || `${parsed.origin}/`,
       Origin: headers.Origin || existing.Origin || parsed.origin
     });
+    while (hostHeaderRegistry.size > HOST_HEADER_REGISTRY_MAX) {
+      hostHeaderRegistry.delete(hostHeaderRegistry.keys().next().value);
+    }
   } catch {}
 }
 
@@ -243,6 +343,9 @@ function runSnifferSession(webpageUrl, timeoutMs, strategy) {
       }
     };
 
+    let activeSniffSession = null;
+    let activePartition = null;
+
     const finalize = async (result) => {
       if (finished) return;
       finished = true;
@@ -261,16 +364,18 @@ function runSnifferSession(webpageUrl, timeoutMs, strategy) {
         } catch {}
       }
       snifferWin = null;
+      if (activeSniffSession) {
+        const sess = activeSniffSession;
+        activeSniffSession = null;
+        releaseSnifferSession(sess, activePartition).catch(() => {});
+      }
 
       if (result) {
         result.subtitles = capturedSubtitles.slice(0, 8);
       }
 
       if (result && result.streamUrl) {
-        sniffCache.set(normalizedUrl, {
-          timestamp: Date.now(),
-          result
-        });
+        rememberSniffResult(normalizedUrl, result);
       }
       resolve(result);
     };
@@ -306,8 +411,10 @@ function runSnifferSession(webpageUrl, timeoutMs, strategy) {
         logger.debug('Stream sniffer invoked outside Electron runtime; skipping browser sniffing.');
         return resolve(null);
       }
-      const partition = `sniffer-${Date.now()}`;
+      const partition = acquireSnifferPartition();
       const sniffSession = session.fromPartition(partition);
+      activeSniffSession = sniffSession;
+      activePartition = partition;
 
       // Block all device permissions for the ephemeral sniffer session
       if (typeof sniffSession.setPermissionRequestHandler === 'function') {
@@ -350,21 +457,25 @@ function runSnifferSession(webpageUrl, timeoutMs, strategy) {
       // A public page must not be able to reach into the local network or this PC. The sniffer
       // runs with webSecurity disabled, so without this a page could read e.g. a router's admin UI.
       // (If the page itself is on the local network, e.g. a home media server, it stays allowed.)
-      let pageIsPrivate = true;
-      try { pageIsPrivate = isPrivateOrLoopbackHost(new URL(normalizedUrl).hostname); } catch {}
+      // Host names are resolved too, so names that point into the LAN (192.168.1.1.nip.io,
+      // DNS rebinding) are caught, and a LAN page reached by name (nas.local) counts as private.
+      const resolveSnifferHost = createHostResolver(sniffSession);
+      let pageHostname = null;
+      try { pageHostname = new URL(normalizedUrl).hostname; } catch {}
+      const pageIsPrivatePromise = pageHostname === null
+        ? Promise.resolve(true)
+        : hostResolvesToPrivate(pageHostname, resolveSnifferHost, { failClosed: false });
 
-      sniffSession.webRequest.onBeforeRequest({ urls: ['*://*/*'] }, (details, callback) => {
+      const isBlockedPrivateRequest = async (url) => {
+        if (await pageIsPrivatePromise) return false;
+        let hostname;
+        try { hostname = new URL(url).hostname; } catch { return true; } // fail closed
+        return hostResolvesToPrivate(hostname, resolveSnifferHost, { failClosed: true });
+      };
+
+      const handleSnifferRequest = (details, callback) => {
         const u = details.url;
         const lower = u.toLowerCase();
-
-        if (!pageIsPrivate) {
-          try {
-            if (isPrivateOrLoopbackHost(new URL(u).hostname)) {
-              logger.warn(`Blocked sniffer request from public page to private/loopback host: ${u}`);
-              return callback({ cancel: true });
-            }
-          } catch {}
-        }
 
         // Check if request is considered an ad
         const isAd = (
@@ -425,6 +536,17 @@ function runSnifferSession(webpageUrl, timeoutMs, strategy) {
         }
 
         callback({});
+      };
+
+      sniffSession.webRequest.onBeforeRequest({ urls: ['*://*/*'] }, (details, callback) => {
+        isBlockedPrivateRequest(details.url).then((blocked) => {
+          if (blocked) {
+            logger.warn(`Blocked sniffer request from public page to private/loopback host: ${details.url}`);
+            callback({ cancel: true });
+          } else {
+            handleSnifferRequest(details, callback);
+          }
+        }, () => callback({ cancel: true }));
       });
 
       snifferWin = new BrowserWindow({
@@ -526,9 +648,14 @@ function runSnifferSession(webpageUrl, timeoutMs, strategy) {
 
 module.exports = {
   isPrivateOrLoopbackHost,
+  hostResolvesToPrivate,
+  createHostResolver,
   registerStreamHostHeaders,
   getRequiredHeadersForUrl,
   sniffCache,
+  rememberSniffResult,
+  acquireSnifferPartition,
+  releaseSnifferSession,
   SNIFF_CACHE_TTL_MS,
   runSnifferSession,
   logger

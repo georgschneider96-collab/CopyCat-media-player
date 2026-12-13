@@ -9,6 +9,10 @@ const animeSkipResolver = require('./anime-skip-resolver');
 
 const logger = createLogger('StreamResolver');
 
+// Limits for manifest fetches: HLS playlists are small text files.
+const MAX_MANIFEST_BYTES = 5 * 1024 * 1024;
+const FETCH_DEADLINE_MS = 15000;
+
 function formatBytes(bytes) {
   if (!bytes || bytes <= 0 || isNaN(bytes)) return '0 B';
   const units = ['B', 'KB', 'MB', 'GB', 'TB'];
@@ -75,8 +79,21 @@ function normalizeLanguageCode(lang, name = '') {
   return l.length === 3 ? l : (l || 'und');
 }
 
+// Common video resolutions that end file names ("video_1080.mp4") and must
+// never be mistaken for episode numbers by the trailing-number pattern.
+const RESOLUTION_NUMBERS = new Set([240, 360, 480, 540, 576, 720, 1080, 1440, 2160, 4320]);
+
+// Index where the path starts, so the host ("cdn-1.example.com") is never
+// treated as an episode number. Plain strings without a scheme start at 0.
+function getUrlPathOffset(url) {
+  const m = url.match(/^[a-z][a-z0-9+.-]*:\/\/[^/?#]*/i);
+  return m ? m[0].length : 0;
+}
+
 function parseEpisodeFromUrl(url) {
   if (!url || typeof url !== 'string') return null;
+  const offset = getUrlPathOffset(url);
+  const rest = url.slice(offset);
   const patterns = [
     { regex: /([?&](?:ep|episode|e)=)(\d+)/i, type: 'query' },
     { regex: /((?:[/-]|^)(?:episode|ep)[/-])(\d+)/i, type: 'slug' },
@@ -84,37 +101,41 @@ function parseEpisodeFromUrl(url) {
     { regex: /([-_.])(\d+)(?=(?:\.[a-z0-9]+|\/)?$)/i, type: 'tail' }
   ];
   for (const { regex, type } of patterns) {
-    const m = url.match(regex);
-    if (m) {
-      return {
-        prefix: m[1],
-        numStr: m[2],
-        num: parseInt(m[2], 10),
-        padLength: m[2].length,
-        index: m.index,
-        fullMatch: m[0],
-        type
-      };
-    }
+    const m = rest.match(regex);
+    if (!m) continue;
+    const num = parseInt(m[2], 10);
+    if (type === 'tail' && RESOLUTION_NUMBERS.has(num)) continue;
+    return {
+      prefix: m[1],
+      numStr: m[2],
+      num,
+      padLength: m[2].length,
+      index: offset + m.index,
+      fullMatch: m[0],
+      type
+    };
   }
   return null;
+}
+
+// Replace exactly the matched span (not the first equal substring elsewhere in the URL).
+function spliceEpisodeNumber(url, info, num) {
+  const replacement = info.prefix + String(num).padStart(info.padLength, '0');
+  return url.slice(0, info.index) + replacement + url.slice(info.index + info.fullMatch.length);
 }
 
 function incrementEpisodeUrl(url, step = 1) {
   const info = parseEpisodeFromUrl(url);
   if (!info) return null;
-  const nextNum = Math.max(1, info.num + step);
-  const nextNumStr = String(nextNum).padStart(info.padLength, '0');
-  const replacement = info.prefix + nextNumStr;
-  return url.replace(info.fullMatch, replacement);
+  const nextNum = info.num + step;
+  if (nextNum < 1) return null; // no episode before 1; never return the same URL
+  return spliceEpisodeNumber(url, info, nextNum);
 }
 
 function replaceEpisodeInUrl(url, targetNum) {
   const info = parseEpisodeFromUrl(url);
   if (!info) return url;
-  const numStr = String(targetNum).padStart(info.padLength, '0');
-  const replacement = info.prefix + numStr;
-  return url.replace(info.fullMatch, replacement);
+  return spliceEpisodeNumber(url, info, targetNum);
 }
 
 function extractSeriesTitleGuess(url, rawTitle = '') {
@@ -165,6 +186,27 @@ function getStreamHeaders(targetUrl, customHeaders = {}) {
   return { ...defaultHeaders, ...hostHeaders, ...customHeaders };
 }
 
+/**
+ * Parse an HLS attribute list (RFC 8216 4.2) into a plain object. Quoted values may contain
+ * commas and apostrophes ("Director's Cut", "1, 2"); keys are matched exactly, so
+ * BANDWIDTH never picks up AVERAGE-BANDWIDTH.
+ * @param {string} tagLine e.g. '#EXT-X-STREAM-INF:BANDWIDTH=800000,NAME="360p"'
+ * @returns {Object<string,string>}
+ */
+function parseHlsAttributes(tagLine) {
+  const attrs = {};
+  const colon = String(tagLine || '').indexOf(':');
+  if (colon < 0) return attrs;
+  const list = tagLine.slice(colon + 1);
+  const re = /([A-Z0-9-]+)=("[^"]*"|[^,]*)/g;
+  let m;
+  while ((m = re.exec(list)) !== null) {
+    const raw = m[2];
+    attrs[m[1]] = raw.startsWith('"') && raw.endsWith('"') && raw.length >= 2 ? raw.slice(1, -1) : raw.trim();
+  }
+  return attrs;
+}
+
 class StreamResolver {
   constructor() {
     this.name = 'StreamResolver';
@@ -202,13 +244,38 @@ class StreamResolver {
     return normalizeLanguageCode(lang, name);
   }
 
-  async _fetchBuffer(url, customHeaders = {}, maxRedirects = 4) {
+  /**
+   * GET a (small) resource such as an HLS manifest.
+   * The socket timeout only fires when no bytes arrive; deadlineMs bounds the whole request
+   * (redirects included) and maxBytes stops a huge or endless body from filling memory.
+   */
+  async _fetchBuffer(url, customHeaders = {}, maxRedirects = 4, limits = {}) {
+    const { maxBytes = MAX_MANIFEST_BYTES, deadlineAt = Date.now() + FETCH_DEADLINE_MS } = limits;
     if (maxRedirects < 0) throw new Error('Too many HTTP redirects');
+    const remainingMs = deadlineAt - Date.now();
+    if (remainingMs <= 0) throw new Error(`Timeout loading ${url}`);
     return new Promise((resolve, reject) => {
+      let settled = false;
+      let req = null;
+      const fail = (err) => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(deadlineTimer);
+        try { if (req) req.destroy(); } catch {}
+        reject(err);
+      };
+      const succeed = (value) => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(deadlineTimer);
+        resolve(value);
+      };
+      const deadlineTimer = setTimeout(() => fail(new Error(`Timeout loading ${url}`)), remainingMs);
+      if (typeof deadlineTimer.unref === 'function') deadlineTimer.unref();
       try {
         const parsed = new URL(url);
         const client = parsed.protocol === 'http:' ? http : https;
-        const req = client.request(url, {
+        req = client.request(url, {
           method: 'GET',
           headers: getStreamHeaders(url, customHeaders),
           timeout: 8000
@@ -219,30 +286,36 @@ class StreamResolver {
               const nextUrl = new URL(res.headers.location, url).href;
               const nextParsed = new URL(nextUrl);
               if (nextParsed.protocol !== 'http:' && nextParsed.protocol !== 'https:') {
-                return reject(new Error(`Insecure redirect protocol rejected: ${nextParsed.protocol}`));
+                return fail(new Error(`Insecure redirect protocol rejected: ${nextParsed.protocol}`));
               }
-              return resolve(this._fetchBuffer(nextUrl, customHeaders, maxRedirects - 1));
+              return this._fetchBuffer(nextUrl, customHeaders, maxRedirects - 1, { maxBytes, deadlineAt }).then(succeed, fail);
             } catch (err) {
-              return reject(new Error(`Invalid redirect location: ${err.message}`));
+              return fail(new Error(`Invalid redirect location: ${err.message}`));
             }
           }
           if (res.statusCode < 200 || res.statusCode >= 300) {
-            req.destroy();
-            return reject(new Error(`HTTP ${res.statusCode} loading ${url}`));
+            return fail(new Error(`HTTP ${res.statusCode} loading ${url}`));
+          }
+          const declared = parseInt(res.headers['content-length'] || '0', 10);
+          if (declared > maxBytes) {
+            return fail(new Error(`Response too large (${declared} bytes) loading ${url}`));
           }
           const chunks = [];
-          res.on('data', (d) => chunks.push(d));
-          res.on('end', () => resolve(Buffer.concat(chunks)));
-          res.on('error', (err) => {
-            req.destroy();
-            reject(err);
+          let total = 0;
+          res.on('data', (d) => {
+            total += d.length;
+            if (total > maxBytes) return fail(new Error(`Response exceeded ${maxBytes} bytes loading ${url}`));
+            chunks.push(d);
           });
+          res.on('end', () => succeed(Buffer.concat(chunks)));
+          res.on('error', fail);
+          res.on('aborted', () => fail(new Error(`Response aborted loading ${url}`)));
         });
-        req.on('error', reject);
-        req.on('timeout', () => { req.destroy(); reject(new Error(`Timeout loading ${url}`)); });
+        req.on('error', fail);
+        req.on('timeout', () => fail(new Error(`Timeout loading ${url}`)));
         req.end();
       } catch (err) {
-        reject(err);
+        fail(err);
       }
     });
   }
@@ -258,20 +331,22 @@ class StreamResolver {
       for (let i = 0; i < lines.length; i++) {
         const line = lines[i];
         if (line.startsWith('#EXT-X-MEDIA:')) {
-          const uriMatch = line.match(/URI=["']([^"']+)["']/);
-          const nameMatch = line.match(/NAME=["']([^"']+)["']/);
-          const langMatch = line.match(/LANGUAGE=["']([^"']+)["']/);
-          const isDefault = /DEFAULT=YES/i.test(line);
+          const attrs = parseHlsAttributes(line);
+          const uriMatch = attrs.URI ? [null, attrs.URI] : null;
+          const nameMatch = attrs.NAME ? [null, attrs.NAME] : null;
+          const langMatch = attrs.LANGUAGE ? [null, attrs.LANGUAGE] : null;
+          const isDefault = /^YES$/i.test(attrs.DEFAULT || '');
+          const mediaType = String(attrs.TYPE || '').toUpperCase();
 
           if (uriMatch && uriMatch[1]) {
             try {
               const candidateUrl = baseUrl ? new URL(uriMatch[1], baseUrl).href : uriMatch[1];
-              if (line.includes('TYPE=AUDIO')) {
+              if (mediaType === 'AUDIO') {
                 let trackName = (nameMatch && nameMatch[1]) || (langMatch && langMatch[1]) || `Audio ${audioTracks.length + 1}`;
                 const trackLang = (langMatch && langMatch[1]) || 'und';
-                if (/japanese|ja-jp|jpn/i.test(trackName) || /^ja/i.test(trackLang)) {
+                if (/japanese|\bja-jp\b|\bjpn\b/i.test(trackName) || /^ja/i.test(trackLang)) {
                   trackName = 'Japanese';
-                } else if (/english|en-us|eng/i.test(trackName) || /^en/i.test(trackLang)) {
+                } else if (/english|\ben-us\b|\beng\b/i.test(trackName) || /^en/i.test(trackLang)) {
                   trackName = 'English';
                 } else {
                   trackName = trackName.replace(/\s*\([^)]*\)/g, '').trim() || trackName;
@@ -284,10 +359,10 @@ class StreamResolver {
                   isDefault
                 });
                 if (isDefault || !bestAudioUrl) bestAudioUrl = candidateUrl;
-              } else if (line.includes('TYPE=SUBTITLES')) {
+              } else if (mediaType === 'SUBTITLES') {
                 const subName = (nameMatch && nameMatch[1]) || (langMatch && langMatch[1]) || `Subtitle ${subtitleTracks.length + 1}`;
                 const subLang = (langMatch && langMatch[1]) || 'und';
-                const isForced = Boolean(/FORCED=YES/i.test(line) || /insert|forced|signs/i.test(subName));
+                const isForced = Boolean(/^YES$/i.test(attrs.FORCED || '') || /insert|forced|signs/i.test(subName));
                 subtitleTracks.push({
                   id: `sub_${subtitleTracks.length}`,
                   name: subName,
@@ -300,11 +375,15 @@ class StreamResolver {
             } catch {}
           }
         } else if (line.startsWith('#EXT-X-STREAM-INF')) {
-          const bwMatch = line.match(/BANDWIDTH=(\d+)/);
-          const resMatch = line.match(/RESOLUTION=(\d+x\d+)/);
-          const nameMatch = line.match(/NAME=["']([^"']+)["']/);
+          const attrs = parseHlsAttributes(line);
+          const bwMatch = /^\d+$/.test(attrs.BANDWIDTH || '') ? [null, attrs.BANDWIDTH] : null;
+          const resMatch = /^\d+x\d+$/i.test(attrs.RESOLUTION || '') ? [null, attrs.RESOLUTION] : null;
+          const nameMatch = attrs.NAME ? [null, attrs.NAME] : null;
           let variantLine = null;
           for (let j = i + 1; j < lines.length; j++) {
+            // The URI belongs to this entry only: stop at the next variant/rendition tag,
+            // so an entry without a URI does not steal the next entry's URI.
+            if (/^#EXT-X-(?:STREAM-INF|MEDIA|I-FRAME-STREAM-INF)/.test(lines[j])) break;
             if (!lines[j].startsWith('#')) {
               variantLine = lines[j];
               break;
@@ -344,7 +423,8 @@ class StreamResolver {
 
     return {
       masterUrl: baseUrl,
-      videoUrl: videoVariants[videoVariants.length - 1]?.url || baseUrl,
+      // Highest bandwidth wins (then height); playlists list qualities in any order.
+      videoUrl: [...videoVariants].sort((a, b) => (b.bandwidth - a.bandwidth) || (b.height - a.height))[0]?.url || baseUrl,
       audioUrl: bestAudioUrl,
       audioTracks,
       subtitleTracks,
@@ -446,7 +526,7 @@ class StreamResolver {
             dubAudioTrack.name = 'English';
             dubAudioTrack.streamUrl = sniffedExtra.dubStreamUrl;
 
-            const hasEnglishTrack = audioTracks.some((a) => /english|en/i.test(a.name || '') || /en/i.test(a.lang || ''));
+            const hasEnglishTrack = audioTracks.some((a) => /english|\ben\b/i.test(a.name || '') || /^en\b/i.test(a.lang || ''));
             if (!hasEnglishTrack) {
               const subAudioTrack = audioTracks[0] || {
                 id: 'sub',
@@ -753,6 +833,7 @@ module.exports = {
   formatDoubleDigitEpisode,
   normalizeLanguageCode,
   parseEpisodeFromUrl,
+  parseHlsAttributes,
   incrementEpisodeUrl,
   replaceEpisodeInUrl,
   extractSeriesTitleGuess,

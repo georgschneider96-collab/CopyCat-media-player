@@ -1,4 +1,4 @@
-// src/sidebar-library.js
+// src/renderer/sidebar-library.js
 // Folder Library Sidebar, Shortcut Tabs, Scroller & Navigation for CopyCat Media Player
 // Universal Module Definition: Runs in Browser / Electron Renderer and Node.js Test Runner
 

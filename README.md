@@ -143,53 +143,63 @@ npm run dist:portable
 ## Architecture
 
 ```text
-CopyCat Media Player/
-├── LICENSE                         # MIT License
+CopyCat media player/
+├── LICENSE, THIRD_PARTY_NOTICES.md, licenses/   # MIT license & bundled third-party notices
 ├── README.md                       # Project overview, features, shortcuts & setup
 ├── AI_CONTEXT.md                   # Technical architecture & local HTTP API guide
 ├── package.json                    # App manifest, scripts & electron-builder config
-├── main.js                         # Main process bootstrap, GPU flags & single-instance lock
+├── main.js                         # Main process entry: GPU flags, single-instance lock, media:/// protocol
 ├── preload.js                      # Secure contextBridge exposing window.copycat
-├── assets/
-│   ├── icon.ico                    # Multi-resolution Windows icon
-│   ├── icon.png                    # High-resolution logo
-│   └── thumbar-*.png               # Taskbar thumbnail toolbar icons
+├── CopyCat.exe                     # Desktop session launcher (built from bin/launcher.cs)
+├── Launch_CopyCat.bat              # Start from source (installs dependencies on first run)
+├── open_player.cmd                 # Open/control a running player (bin/open_player.ps1)
+├── Unregister_CopyCat.cmd          # Remove the Windows integration again
+├── build_release.cmd               # Run tests, then build installer & portable exe (log: dist/build-log.txt)
+├── assets/                         # App icon & taskbar thumbnail toolbar icons
 ├── bin/
-│   ├── launcher.cs                 # C# desktop session launcher source
-│   ├── pip-helper.cs               # C# Always-on-Top PiP helper source
-│   ├── pip-helper.exe              # Compiled PiP TopMost helper
-│   ├── open_player.ps1             # PowerShell session summoner script
-│   └── register_associations.ps1   # Windows file association & Explorer integration script
+│   ├── ffmpeg.exe, ffprobe.exe     # Bundled media tools (not in the repository)
+│   ├── pip-helper.cs / .exe        # Always-on-Top PiP helper (source & build)
+│   ├── launcher.cs                 # Source of CopyCat.exe
+│   ├── build_launcher.cmd          # Rebuilds CopyCat.exe and pip-helper.exe
+│   ├── open_player.ps1             # PowerShell launcher & HTTP bridge controller
+│   ├── register_associations.ps1   # File associations & Explorer context menu
+│   └── unregister_associations.ps1 # Undo the registration
 ├── src/
-│   ├── index.html                  # Frameless player UI, drawers, popovers & settings modal
-│   ├── styles.css                  # Design tokens, 9 accent themes & glassmorphic layout
-│   ├── icons.js                    # Inline SVG iconography
-│   ├── renderer-helpers.js         # Shared renderer formatters & DOM helpers
-│   ├── audio-engine.js             # Web Audio 200% gain, EQ, DRC, peak limiter & visualizer
-│   ├── subtitle-engine.js          # WebVTT/SRT cue parser, binary search & overlay renderer
-│   ├── chapter-engine.js           # Chapter timeline, segment navigation & skip prompt logic
-│   ├── sidebar-library.js          # Left library navigator & pinned folders
-│   ├── sidebar-details.js          # Video/audio/container metadata inspector
-│   ├── drawer-queue.js             # Right queue, bookmarks & watched-state drawer
-│   ├── hotkey-engine.js            # Keyboard shortcuts & hold-to-2x speed handling
-│   ├── app.js                      # Core playback controller & module orchestration
-│   ├── vendor/
-│   │   └── hls.min.js              # Bundled hls.js library for direct HLS playback
-│   └── main/                       # Modular Main Process Services (IoC Container)
-│       ├── container.js            # ServiceContainer & WindowManager
-│       ├── ipc.js                  # Validated IPC channel handlers
-│       ├── media-resolver.js       # FFprobe inspection, subtitle classification & media:/// range handler
-│       ├── stream-resolver.js      # HLS manifest parser, variant detector & URL incrementer
-│       ├── stream-manager.js       # FFmpeg live fragmented-MP4 & hover-thumbnail worker manager
-│       ├── stream-sniffer.js       # Isolated headless stream sniffer router
-│       ├── sniffers/               # Modular site & generic HTML5 stream sniffers
-│       ├── anime-skip-resolver.js  # AniList & AniSkip lookup with in-memory chapter builder
-│       ├── server.js               # Local HTTP REST bridge (127.0.0.1:4500)
-│       ├── session.js              # Persistence, taskbar thumbar & desktop shortcuts
-│       ├── updater.js              # Fail-closed HTTPS updater with mandatory SHA-256 verification
-│       └── logger.js               # Scoped structured logging
+│   ├── main/                       # Main process services (IoC container)
+│   │   ├── container.js            # ServiceContainer & WindowManager
+│   │   ├── ipc.js                  # IPC registry with sender & input validation
+│   │   ├── media-resolver.js       # FFprobe, subtitle classification & extraction, media:/// handler
+│   │   ├── stream-manager.js       # FFmpeg live streams & seekbar thumbnails
+│   │   ├── stream-resolver.js      # HLS manifest parser & episode URL tools
+│   │   ├── stream-sniffer.js       # Stream sniffer router
+│   │   ├── sniffers/               # Isolated base sniffer + site & generic sniffers
+│   │   ├── anime-skip-resolver.js  # AniList & AniSkip lookup, in-memory chapters
+│   │   ├── server.js               # Local HTTP control server (127.0.0.1:4500)
+│   │   ├── media-token.js          # Per-session token for internal media routes
+│   │   ├── process-utils.js        # FFmpeg/FFprobe process tracking & cleanup
+│   │   ├── session.js              # Window state, taskbar buttons, desktop shortcut
+│   │   ├── updater.js              # Fail-closed updater with mandatory SHA-256
+│   │   └── logger.js               # Scoped file & console logging
+│   └── renderer/                   # The player window (no bundler; loaded by index.html)
+│       ├── index.html              # Player layout, drawers, popovers & settings
+│       ├── styles.css              # Theme tokens, 9 accent presets, dark/light themes
+│       ├── app.js                  # Playback controller & module orchestration
+│       ├── icons.js                # Inline SVG icons
+│       ├── renderer-helpers.js     # Shared formatters, sorting & storage sanitizers
+│       ├── audio-engine.js         # Web Audio gain, EQ, night mode, limiter & visualizer
+│       ├── subtitle-engine.js      # SRT/VTT parser & cue lookup
+│       ├── chapter-engine.js       # Chapter markers, segments & skip prompt
+│       ├── track-language.js       # Track languages, labels & load-time track choices
+│       ├── preferences.js          # Saved settings <-> player state
+│       ├── hover-thumbnail.js      # Seekbar hover preview
+│       ├── sidebar-library.js      # Folder library & pinned folders
+│       ├── sidebar-details.js      # Media details inspector
+│       ├── drawer-queue.js         # Queue, bookmarks & history drawer
+│       ├── hotkey-engine.js        # Keyboard shortcuts
+│       └── vendor/hls.min.js       # hls.js for direct HLS playback
 └── tests/
-    └── test-suite.js               # Automated regression & security test suite
+    ├── test-suite.js               # Zero-dependency regression & security tests (npm test)
+    └── run_tests.cmd               # Double-click runner (writes tests/last-test-output.txt)
 ```
 
 ---
